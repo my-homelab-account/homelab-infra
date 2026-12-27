@@ -193,7 +193,8 @@ pieces fit together: [Architecture and GitOps](gitops.md).
   Each commit names its agent as the author and is signed with a key of that
   agent on that machine, and the index names who saved each file last. All five
   share the box's home and its one GitHub account, so a signature tells for
-  sure only which machine saved; the name rests on the agent's instructions.
+  sure only which machine's key signed; the name rests on the agent's
+  instructions.
   The tool they save with comes from this repository, reviewed and read-only,
   not from the shared one, where whoever can write would change what every
   machine runs. It builds each commit on the remote's newest one and never

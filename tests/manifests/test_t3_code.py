@@ -7,6 +7,7 @@ import shutil
 import subprocess
 import time
 import tomllib
+from pathlib import Path
 
 import pytest
 
@@ -115,7 +116,7 @@ def test_the_box_keeps_a_clone_of_the_shared_memory_fresh():
     # The tool comes with the box, read-only: the repository it saves to holds no code that the box runs.
     assert 'URL = os.environ.get("AGENT_MEMORY_URL") or "https://github.com/barissekerciler/agent-memory"' in files["agent-memory.py"]
     assert 'ln -sf /opt/box/agent-memory.py "$HOME/.local/bin/agent-memory"' in start
-    assert "timeout 240 /opt/box/agent-memory.py sync >/dev/null\n  sleep 300\ndone &" in start
+    assert "    timeout 240 /opt/box/agent-memory.py sync >/dev/null &\n" in start and "    sleep 300 &\n" in start
     assert start.index("/opt/box/agent-memory.py sync") < start.index("t3 serve &")
     assert "agent-memory/save" not in start and "git clone" not in start
     box = files["box.md"]
@@ -179,7 +180,11 @@ def test_a_new_thread_hears_the_memory_its_mail_and_its_projects(tmp_path):
     # The start page first, then the guides: eight lines, and where the rest is.
     shown = [line for line in said.splitlines() if line.startswith("- codeview/")]
     assert shown[0] == "- codeview/start.md: start here (claude, 2026-12-27)" and len(shown) == 8
-    assert "study.md" not in said and "  more: grep -F '- codeview/' ~/agent-memory/INDEX.md\n" in said
+    assert "study.md" not in said and "  more: grep -F -- '- codeview/' ~/agent-memory/INDEX.md\n" in said
+    # The line it offers works as it stands.
+    more = subprocess.run(["bash", "-c", "grep -F -- '- codeview/' ~/agent-memory/INDEX.md"], capture_output=True,
+                          text=True, env={"PATH": os.environ["PATH"], "HOME": str(home)})
+    assert more.stdout.count("\n") == 12 and more.stderr == ""
     # What belongs to no project is always shown, other projects only by their number.
     assert "- general/guides/video.md: make a video\n" in said and "- polymarket/start.md" not in said
     assert "- codeviewer/" not in said
@@ -198,6 +203,16 @@ def test_a_new_thread_hears_the_memory_its_mail_and_its_projects(tmp_path):
         said = look("codex", work / name)
         assert f"- {name}/start.md: " in said, name
         assert [line for line in said.splitlines() if line.startswith("- ")][-1].startswith(f"- {name}/"), name
+    # A name with a quote in it still gives a line that a shell takes.
+    (memory / "it's").mkdir()
+    (work / "it's").mkdir()
+    with (memory / "INDEX.md").open("a", encoding="utf-8") as index:
+        index.write("".join(f"- it's/guides/g{n}.md: guide {n}\n" for n in range(9)))
+    offered = [line.strip() for line in look("codex", work / "it's").splitlines() if "more: grep" in line and "it" in line]
+    assert len(offered) == 1
+    more = subprocess.run(["bash", "-c", offered[0].removeprefix("more: ")], capture_output=True, text=True,
+                          env={"PATH": os.environ["PATH"], "HOME": str(home)})
+    assert more.stdout.count("\n") == 9 and more.stderr == ""
     assert "- aXb/start.md: no dot\n" in look("codex", work / "aXb") and "- a.b/" not in look("codex", work / "aXb")
 
 
@@ -211,19 +226,52 @@ def test_the_look_at_the_memory_stays_short_and_quick(tmp_path):
     lines = []
     for project in range(400):
         (memory / f"p{project}").mkdir(parents=True)
-        lines += [f"- p{project}/guides/g{n}.md: " + "long " * 200 for n in range(10)]
+        lines += [f"- p{project}/guides/g{n}.md: " + "uzun şey " * 200 for n in range(10)]
     (memory / "INDEX.md").write_text("# Index\n\n" + "\n".join(lines) + "\n", encoding="utf-8")
-    (memory / "MEMORY.md").write_text("# Memory\n" + "- a rule\n" * 5000, encoding="utf-8")
+    (memory / "MEMORY.md").write_text("# Memory\n" + "- çok önemli bir kural\n" * 5000, encoding="utf-8")
     (memory / "inbox/claude").mkdir(parents=True)
     for number in range(300):
         (memory / f"inbox/claude/20261227-{number:04}-codex-{'x' * 100}.md").write_text("x\n")
     began = time.monotonic()
-    result = subprocess.run(["bash", str(script), "claude"], cwd=work, capture_output=True, text=True, timeout=20,
+    result = subprocess.run(["bash", str(script), "claude"], cwd=work, capture_output=True, timeout=20,
                             env={"PATH": os.environ["PATH"], "HOME": str(tmp_path / "home")})
-    assert (result.returncode, result.stderr) == (0, "")
+    assert (result.returncode, result.stderr) == (0, b"")
     assert time.monotonic() - began < 3
-    assert len(result.stdout) <= 12_000 and "Messages that wait in inbox/claude: 300\n" in result.stdout
-    assert "- p7/guides/g0.md: long" in result.stdout
+    # Cut by bytes, and still text: no half letter is left.
+    said = result.stdout.decode("utf-8")
+    assert len(result.stdout) <= 12_000 and "Messages that wait in inbox/claude: 300\n" in said
+    assert "- p7/guides/g0.md: uzun şey" in said
+
+
+@pytest.mark.skipif(os.name == "nt" or not shutil.which("timeout"), reason="needs a Linux shell and timeout")
+def test_a_fetch_that_runs_stops_with_the_box(tmp_path):
+    """The loop that fetches the shared memory leaves no process behind when the box is told to stop."""
+    start = ai_box.files()["start.sh"]
+    loop = start[start.index("(\n  # When the box stops"):start.index(") &\n", start.index("(\n  # When the box stops")) + 4]
+    tool = tmp_path / "tool"
+    tool.write_text(f"#!/bin/sh\nsleep 300 &\necho $$ $! > '{tmp_path}/pids'\nwait\n")
+    tool.chmod(0o755)
+    script = tmp_path / "start.sh"
+    script.write_text(loop.replace("/opt/box/agent-memory.py", str(tool))
+                      + "trap 'kill $(jobs -p) 2>/dev/null; wait; exit 0' TERM INT\nsleep 300 &\nwait $!\n")
+    box = subprocess.Popen(["bash", str(script)])
+    try:
+        for _ in range(100):
+            if (tmp_path / "pids").exists() and len((tmp_path / "pids").read_text().split()) == 2:
+                break
+            time.sleep(0.1)
+        pids = [int(pid) for pid in (tmp_path / "pids").read_text().split()]
+        box.terminate()
+        assert box.wait(timeout=10) == 0
+        for _ in range(50):
+            alive = [pid for pid in pids if Path(f"/proc/{pid}").exists()
+                     and "Z" not in Path(f"/proc/{pid}/stat").read_text().split(")")[-1].split()[0]]
+            if not alive:
+                break
+            time.sleep(0.1)
+        assert alive == []
+    finally:
+        box.kill()
 
 
 def test_every_agent_reads_its_own_name():

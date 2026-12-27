@@ -32,7 +32,9 @@ show() {
       for (i = 1; i <= firsts && shown < 8; i++) { print first[i]; shown++ }
       for (i = 1; i <= states && shown < 8; i++) { print state[i]; shown++ }
       for (i = 1; i <= guides && shown < 8; i++) { print guide[i]; shown++ }
-      if (all > shown) printf "  more: grep -F \047- %s/\047 ~/agent-memory/INDEX.md\n", ENVIRON["PROJECT"]
+      # The name as one quoted word of a shell, and no option to grep.
+      name = ENVIRON["PROJECT"]; gsub(/\047/, "\047\\\047\047", name)
+      if (all > shown) printf "  more: grep -F -- \047- %s/\047 ~/agent-memory/INDEX.md\n", name
     }' INDEX.md
 }
 
@@ -66,5 +68,8 @@ show() {
     END { for (project in count) print count[project] "\t" project }' INDEX.md | sort -t "$(printf '\t')" -k1,1nr -k2 | head -30 |
     awk -F '\t' '{ printf "%s (%s) ", $2, $1 }')"
   echo "Search all of it: rg -i '<word>' ~/agent-memory/INDEX.md"
-} | head -c 12000
+} | head -c 12000 | {
+  # A cut can fall inside a letter of several bytes: what is left of it goes.
+  if command -v iconv >/dev/null; then iconv -c -f UTF-8 -t UTF-8; else cat; fi
+}
 exit 0

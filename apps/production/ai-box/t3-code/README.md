@@ -90,23 +90,30 @@ shell). `start.sh` runs `agent-memory sync` every five minutes, which clones
 the repository to `~/agent-memory` the first time and fetches what others
 pushed after that. The five agents work in that one folder, so the tool never
 commits there: `agent-memory save "<name>: <what changed>" <path>...` builds
-the commit on the remote's newest one, from the paths that were named, and
-pushes it. A file that another session edits and has not saved yet stays as it
-is, also when others changed it meanwhile; at its save both changes go into the
-file, and where they touch the same lines the remote's win and the other
-version is kept beside the file as `<file>.mine`.
+the commit on the remote's newest one, from the paths that were named as they
+are when the save begins, and pushes it. A file that another session edits and
+has not saved yet stays as it is, also when others changed it meanwhile; at its
+save both changes go into the file, and where they touch the same lines the
+remote's win and the other version is kept beside the file as `<file>.mine`.
+One thing the tool cannot know is what an editor has read: an agent that writes
+a whole file from a copy it read before a fetch undoes what the fetch brought.
+The agents' editors refuse that by the file's changed time, and the
+repository's rules tell every agent to read a file again right before it
+changes it.
 
 Who wrote what: the agent's name at the start of the message becomes the
 commit's author, and the tool writes it with the day into the file's line of
-`INDEX.md`. Each commit is signed with an SSH key of that agent on that
-machine, `~/.ssh/agent-memory/<name>`, which the tool makes at the agent's
-first save and adds to the repository's `signers`. `agent-memory log [<path>]`
-lists the commits and says for each whether a key that `signers` names for its
-author signed it. What that is worth: the five agents share the box's home, so
-each could sign as another, and a new key enrols itself. A signature tells
-which machine saved and that the commit came through the tool; that the name
-is the right one rests on the agents' instructions. GitHub shows no "Verified"
-mark for these commits: the keys belong to no GitHub account.
+`INDEX.md`. The tool signs each commit with an SSH key of that agent on that
+machine, `~/.ssh/agent-memory/<name>`, which it makes at the agent's first save
+and adds to the repository's `signers`; where `ssh-keygen` is missing it says
+that the commit is not signed. `agent-memory log [<path>]` lists the commits
+and says for each whether a key that `signers` names for its author signed it,
+a key that it does not list, or none. What that is worth: the five agents share
+the box's home, so each could sign as another, a new key enrols itself, and
+whoever holds a key can sign a commit made by hand. A signature tells which
+machine's key signed, no more; that the name is the right one rests on the
+agents' instructions. GitHub shows no "Verified" mark for these commits: the
+keys belong to no GitHub account.
 
 The tool is part of this repository and mounted read-only, not a file of the
 shared one: there any agent that can write, on any machine, would change what

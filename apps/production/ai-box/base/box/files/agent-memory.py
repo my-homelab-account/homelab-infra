@@ -10,8 +10,9 @@
 
 The clone is ~/agent-memory, or $AGENT_MEMORY. Many sessions work in that one
 folder, so nothing is ever committed there: each save builds its commit on the
-remote's newest one, from the paths that were named, and pushes it. A file that
-someone edits here and has not saved yet is never touched.
+remote's newest one, from the paths that were named, as they were when the save
+began, and pushes it. A file that someone edits here and has not saved yet
+stays as it is.
 """
 import datetime
 import json
@@ -48,15 +49,22 @@ LINE = re.compile(rf"- (?P<path>.+?): (?P<title>.*?)(?: \((?P<name>{NAME}), (?P<
 SECRETS = re.compile(
     rb"(?<![A-Za-z0-9_-])(?:gh[pousr]_[A-Za-z0-9]{30,}|github_pat_[A-Za-z0-9_]{30,}|xox[abp]-[A-Za-z0-9-]{20,}"
     rb"|AKIA[0-9A-Z]{16}|sk-(?=[A-Za-z_-]*[0-9])[A-Za-z0-9_-]{24,})|-----BEGIN [A-Z ]*PRIVATE KEY")
-# Something that is neither a plain file nor absent: a link, a folder.
+# What stands at a path and is neither a plain file nor nothing: a folder, a link, a file below a link.
 OTHER = object()
+# For swap: whatever stands there.
+ANY = object()
 
 ENV = {key: value for key, value in os.environ.items()
        if key not in ("GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE", "GIT_PREFIX", "GIT_NAMESPACE")}
 ENV.update(GIT_LITERAL_PATHSPECS="1", GIT_TERMINAL_PROMPT="0", LC_ALL="C", TZ="UTC")
 
 
+# What happened to files on the way, told before the tool ends.
+NOTES = {}
+
+
 def die(text):
+    tell(NOTES)
     print("agent-memory: " + text, file=sys.stderr)
     sys.exit(1)
 
@@ -131,8 +139,16 @@ def changed_here():
     return paths
 
 
+def linked(path):
+    """True if a folder above the path is a link, which could lead out of the clone."""
+    parts = path.split("/")
+    return any(os.path.islink(os.path.join(REPO, *parts[:depth])) for depth in range(1, len(parts)))
+
+
 def look(path):
     """The working file: (mode, bytes), None when there is none, OTHER for anything else."""
+    if linked(path):
+        return OTHER
     full = os.path.join(REPO, path)
     try:
         info = os.lstat(full)
@@ -151,6 +167,11 @@ def blob(path, data, write=False):
     return git("hash-object", *(["-w"] if write else []), "--path", path, "--stdin", data=data).decode().strip()
 
 
+def working(path, name):
+    """A blob as it stands in a working file, line ends made this machine's."""
+    return git("cat-file", "--filters", "--path=" + path, name)
+
+
 def same(path, here, entry):
     """True if the working file is what the commit holds."""
     if here is None or entry is None:
@@ -160,20 +181,34 @@ def same(path, here, entry):
     return (not MODES or here[0] == entry[0]) and blob(path, here[1]) == entry[1]
 
 
-def aside(path, notes):
-    """Moves what stands at a path to a free name beside it, which git ignores."""
-    full = os.path.join(REPO, path)
+def spare(path):
+    """A free name beside a path, one that git ignores."""
     number, target = 1, path + ".mine"
     while os.path.lexists(os.path.join(REPO, target)):
         number += 1
         target = "%s.%d.mine" % (path, number)
-    os.rename(full, os.path.join(REPO, target))
+    return target
+
+
+def aside(path, notes):
+    """Moves what stands at a path to a free name beside it."""
+    target = spare(path)
+    os.rename(os.path.join(REPO, path), os.path.join(REPO, target))
     notes.setdefault("aside", []).append("%s -> %s" % (path, target))
     return target
 
 
-def write(path, data, mode, notes):
-    """Writes a working file in one step; what stands in its way moves aside."""
+def scratch(data, mode="100644"):
+    """A file of the tool's own with these bytes, on the disk of the clone."""
+    handle, name = tempfile.mkstemp(dir=STATE, prefix="new-")
+    with os.fdopen(handle, "wb") as out:
+        out.write(data)
+    os.chmod(name, 0o755 if mode == "100755" else 0o644)
+    return name
+
+
+def clear(path, notes):
+    """Makes room for a file: a file or link where a folder belongs, or a folder or link at the path, moves aside."""
     parts = path.split("/")
     for depth in range(1, len(parts)):
         above = "/".join(parts[:depth])
@@ -181,26 +216,130 @@ def write(path, data, mode, notes):
         if os.path.lexists(full) and (os.path.islink(full) or not os.path.isdir(full)):
             aside(above, notes)
     full = os.path.join(REPO, path)
-    if os.path.lexists(full) and (os.path.islink(full) or os.path.isdir(full)):
+    if os.path.islink(full) or os.path.isdir(full):
         aside(path, notes)
     os.makedirs(os.path.dirname(full), exist_ok=True)
-    handle, temporary = tempfile.mkstemp(dir=os.path.dirname(full), prefix=".agent-memory-")
-    with os.fdopen(handle, "wb") as out:
-        out.write(data)
-    os.chmod(temporary, 0o755 if mode == "100755" else 0o644)
-    os.replace(temporary, full)
 
 
-def put(path, entry, notes):
-    """Makes the working file what a commit holds: writes it, or takes it away."""
-    full = os.path.join(REPO, path)
-    if entry is not None:
-        write(path, git("cat-file", "blob", entry[1]), entry[0], notes)
-        return
+def place(path, data, mode, notes):
+    """Puts a file where none is, in one step. False if one stands there: an editor was quicker."""
+    clear(path, notes)
+    full, new = os.path.join(REPO, path), scratch(data, mode)
     try:
-        os.remove(full)
+        os.link(new, full)
+    except FileExistsError:
+        return False
     except OSError:
-        return
+        # A disk without links.
+        if os.path.lexists(full):
+            return False
+        os.rename(new, full)
+        return True
+    finally:
+        if os.path.lexists(new):
+            os.remove(new)
+    return True
+
+
+def take(path):
+    """Takes the working file out of the tree in one step, so that nobody writes into it while it is
+    compared. Returns where it is now, None if there is no file, OTHER for what is no plain file."""
+    full, held = os.path.join(REPO, path), os.path.join(STATE, "taken")
+    try:
+        plain = not linked(path) and stat.S_ISREG(os.lstat(full).st_mode)
+    except (FileNotFoundError, NotADirectoryError):
+        return None
+    if not plain:
+        return OTHER
+    # A run that is killed with the file in its hand finds it again by this note.
+    with open(held + ".path", "wb") as note:
+        note.write(os.fsencode(path))
+    try:
+        os.replace(full, held)
+    except (FileNotFoundError, NotADirectoryError):
+        os.remove(held + ".path")
+        return None
+    return held
+
+
+def give_back(held, path, notes):
+    """Returns a taken file to its place; if a new one stands there by now, beside it."""
+    full = os.path.join(REPO, path)
+    os.makedirs(os.path.dirname(full), exist_ok=True)
+    try:
+        os.link(held, full)
+        os.remove(held)
+    except OSError:
+        if os.path.lexists(full):
+            target = spare(path)
+            notes.setdefault("aside", []).append("%s -> %s" % (path, target))
+            full = os.path.join(REPO, target)
+        os.replace(held, full)
+    os.remove(held + ".path")
+
+
+def recover(notes):
+    """Clears up after a run that was killed."""
+    held = os.path.join(STATE, "taken")
+    if os.path.lexists(held):
+        try:
+            with open(held + ".path", "rb") as note:
+                path = os.fsdecode(note.read())
+            here = look(path)
+            with open(held, "rb") as taken:
+                if here not in (None, OTHER) and here[1] == taken.read():
+                    os.remove(held)
+            if os.path.lexists(held):
+                give_back(held, path, notes)
+        except OSError:
+            pass
+    leftover = [name for name in os.listdir(STATE) if name.startswith("new-") or name in ("index", "index.lock")]
+    for name in leftover + ([] if os.path.lexists(held) else ["taken.path"]):
+        try:
+            os.remove(os.path.join(STATE, name))
+        except OSError:
+            pass
+
+
+def swap(path, was, entry, notes):
+    """Makes the working file what a commit holds (entry; None for no file) if it still is `was`:
+    None for no file, a commit's (mode, blob), exactly these bytes, or ANY. Returns False, and the
+    file stays as it is, when an editor was quicker."""
+    new = None if entry is None else working(path, entry[1])
+    full = os.path.join(REPO, path)
+    if was is ANY or was is None:
+        if new is None:
+            if was is ANY and look(path) not in (None, OTHER):
+                os.remove(full)
+                prune(full)
+            return True
+        if was is None:
+            return place(path, new, entry[0], notes)
+        clear(path, notes)
+        os.replace(scratch(new, entry[0]), full)
+        return True
+    old = working(path, was[1]) if isinstance(was, tuple) else was
+    held = take(path)
+    if held is None or held is OTHER:
+        return False
+    with open(held, "rb") as taken:
+        here = taken.read()
+    if here != old and not (isinstance(was, tuple) and blob(path, here) == was[1]):
+        give_back(held, path, notes)
+        return False
+    # The path is empty now; a file that appears there from here on is an editor's and stays.
+    done = True
+    if new is None:
+        prune(full)
+    else:
+        done = place(path, new, entry[0], notes)
+    os.remove(held)
+    os.remove(held + ".path")
+    return done
+
+
+def prune(full):
+    """Takes away the folders that a deleted file left empty."""
     folder = os.path.dirname(full)
     while folder != REPO:
         try:
@@ -208,6 +347,14 @@ def put(path, entry, notes):
         except OSError:
             break
         folder = os.path.dirname(folder)
+
+
+def beside(path, data, mode):
+    """Keeps a version beside its file, as <file>.mine."""
+    while True:
+        target = spare(path)
+        if place(target, data, mode, {}):
+            return target
 
 
 def bases():
@@ -233,32 +380,39 @@ def move(old, new, notes):
     edited = changed_here() if paths else set()
     base, plan = bases(), []
     for path in paths:
-        entry = after.get(path)
-        if entry is not None and entry[0] not in PLAIN or path in before and before[path][0] not in PLAIN:
+        was, entry = before.get(path), after.get(path)
+        if entry is not None and entry[0] not in PLAIN or was is not None and was[0] not in PLAIN:
             continue
-        if path not in OWN:
-            here = look(path)
-            if path in edited or path not in before and here is not None:
-                if not same(path, here, entry):
-                    base.setdefault(path, before[path][1] if path in before else "")
-                continue
-        plan.append((path, entry))
-    # The bases first: a run that is killed here does the rest again next time.
+        here = None if path in OWN else look(path)
+        if path in OWN or here is OTHER:
+            # The tool's own files; and a folder or a link where the remote has a file, which moves aside.
+            plan.append((path, ANY, entry))
+        elif path in edited or was is None and here is not None:
+            if not same(path, here, entry):
+                base.setdefault(path, was[1] if was else "")
+        else:
+            plan.append((path, was, entry))
     keep(base)
-    for path, entry in plan:
-        if entry is None:
-            put(path, entry, notes)
-    for path, entry in plan:
-        if entry is not None:
-            put(path, entry, notes)
+    # Deletions first: a file may have become a folder. A run that is killed here does the rest next time.
+    for path, was, entry in sorted(plan, key=lambda step: step[2] is not None):
+        if not swap(path, was, entry, notes):
+            # Edited in this very moment.
+            base.setdefault(path, was[1] if was else "")
+            keep(base)
     git("update-ref", REF, new)
     git("read-tree", new)
-    forget = [path for path in base if same(path, look(path), after.get(path))]
-    if forget:
-        for path in forget:
-            del base[path]
-        keep(base)
     return len(plan)
+
+
+def forget(commit):
+    """Drops the bases of files that are no longer edited here."""
+    base = bases()
+    if base:
+        files = tree(commit)
+        for path in list(base):
+            if base[path] == (files[path][1] if path in files else "") or same(path, look(path), files.get(path)):
+                del base[path]
+        keep(base)
 
 
 def sync(notes):
@@ -270,6 +424,7 @@ def sync(notes):
         if os.path.exists(os.path.join(GIT, mark)):
             die("a git %s started by hand is unfinished in %s: run `git %s --abort` there, then this again"
                 % (undo, REPO, undo))
+    recover(notes)
     fetched = run(["fetch", "-q", "--no-tags", "origin", "+refs/heads/main:" + TRACKING])
     if fetched.returncode:
         said = fetched.stderr.decode(errors="replace").strip().splitlines()
@@ -290,6 +445,7 @@ def sync(notes):
             git("update-ref", REF, fork)
             git("read-tree", fork)
         count = move(fork, theirs, notes)
+    forget(theirs)
     restore(theirs, notes)
     return theirs, count
 
@@ -301,44 +457,25 @@ def restore(commit, notes):
             meta, path = entry.split(b"\t", 1)
             mode, _, name = meta.decode().split()
             if not same(path.decode(), look(path.decode()), (mode, name)):
-                put(path.decode(), (mode, name), notes)
+                swap(path.decode(), ANY, (mode, name), notes)
     run(["update-index", "-q", "--refresh"])
 
 
-def merged(path, mine, start, theirs):
-    """Both changes in one file, or None where they touch the same lines."""
+def merged(mine, start, theirs):
+    """Both changes in one file, from three blobs; None where they touch the same lines."""
     names = []
-    for data in (mine, git("cat-file", "blob", start) if start else b"", git("cat-file", "blob", theirs)):
-        handle, name = tempfile.mkstemp(dir=STATE)
-        with os.fdopen(handle, "wb") as out:
-            out.write(data)
-        names.append(name)
     try:
+        for name in (mine, start, theirs):
+            content = run(["cat-file", "blob", name]) if name else None
+            if content is not None and content.returncode:
+                # The version the edit began from is no longer known.
+                return None
+            names.append(scratch(content.stdout if content else b""))
         result = run(["merge-file", "-p", "--", *names])
     finally:
         for name in names:
             os.remove(name)
     return result.stdout if result.returncode == 0 else None
-
-
-def settle(path, here, start, entry, notes):
-    """A file edited here from an older version than the remote's. Returns what to save, or None."""
-    if here is None:
-        put(path, entry, notes)
-        notes.setdefault("back", []).append(path)
-        return None
-    if entry is None:
-        notes.setdefault("deleted", []).append(aside(path, {}))
-        return None
-    both = None if here[1] is None else merged(path, here[1], start, entry[1])
-    if both is None:
-        notes.setdefault("theirs", []).append(aside(path, {}))
-        put(path, entry, notes)
-        return None
-    if both != here[1]:
-        write(path, both, here[0], notes)
-    notes.setdefault("merged", []).append(path)
-    return (here[0], both)
 
 
 def inside(argument):
@@ -354,8 +491,9 @@ def inside(argument):
 
 
 def expand(names, theirs):
-    """The files the named paths stand for: those here, and those of the remote that are gone here."""
-    files = []
+    """The files the named paths stand for: those here, and those of the remote that are gone here.
+    With them, the files that were named themselves."""
+    files, named = [], set()
     for name in names:
         suits(name, False)
         full = os.path.join(REPO, name)
@@ -363,16 +501,18 @@ def expand(names, theirs):
         if os.path.isdir(full) and not os.path.islink(full):
             listed = git("ls-files", "-z", "-co", "--exclude-standard", "--", name).split(b"\0")
             found = [os.fsdecode(path) for path in listed if path and not path.endswith(b"/")] + below
-            # What a killed run of this tool left behind is not the agent's.
-            found = [path for path in found if not path.rsplit("/", 1)[-1].startswith(".agent-memory-")]
+            # A folder that stands where the remote has a file takes that file's place.
+            found += [name] if name in theirs else []
         elif os.path.lexists(full) or name in theirs:
-            found = [name]
+            # A file that stands where the remote has a folder takes that folder's place.
+            found = [name] + below
+            named.add(name)
         elif below:
             found = below
         else:
             die("%s: no such file" % name)
         files += [path for path in sorted(set(found)) if path not in files]
-    return files
+    return files, named
 
 
 def suits(path, added):
@@ -382,6 +522,8 @@ def suits(path, added):
         die("%s is written by agent-memory itself: name the files you changed" % path)
     if name.endswith(".mine"):
         die("%s: put what you need from it into the file itself, delete it, and save the file" % path)
+    if linked(path) or os.path.islink(os.path.join(REPO, path)):
+        die("%s: a link, or below one; only plain files of this folder are saved" % path)
     if not added:
         return
     try:
@@ -390,7 +532,7 @@ def suits(path, added):
         die("%r: the name is not UTF-8" % path)
     if any(ord(letter) < 32 or ord(letter) == 127 for letter in path) or ": " in path or len(path) > 200:
         die("%r: a name is one line of at most 200 letters, without ': '" % path)
-    if ".git" in path.split("/") or name.startswith(".agent-memory-") or path != path.strip():
+    if ".git" in path.split("/") or path != path.strip():
         die("%r: choose another name" % path)
 
 
@@ -451,7 +593,7 @@ def index(tip, theirs, final, changes, name, about, target):
         if folder:
             lines[folder] = (lines[folder][0], name, today)
         elif about is None or path != target:
-            title = heading(change[2]) if path.endswith(".md") else None
+            title = heading(change[1]) if path.endswith(".md") else None
             title = " ".join(title.split())[:200] if title else lines.get(path, (None,))[0]
             if not title:
                 die("%s: say what it is, with --about \"<what it tells you>\"%s"
@@ -499,52 +641,66 @@ def signer(name):
     return key, '%s namespaces="git" %s %s' % (who, kind, public)
 
 
-def build(tip, name, message, about, names, notes):
-    """The commit that puts the named paths on top of the remote's newest one; None if nothing changed."""
-    theirs = tree(tip)
-    files = expand(names, theirs)
-    for path in files:
-        suits(path, path not in theirs)
-        if path in theirs and theirs[path][0] not in PLAIN:
-            die("%s: not a plain file in the repository" % path)
-
-    base, found = bases(), {}
-    for path in files:
-        entry, here = theirs.get(path), look(path)
-        if here is OTHER:
-            die("%s: not a plain file" % path)
-        start = base.pop(path, None)
-        if start is not None and start != (entry[1] if entry else ""):
-            # Others changed it since the edit here began.
-            here = settle(path, here, start, entry, notes)
-            if here is None:
-                continue
-        found[path] = here
-    keep(base)
-
-    changes = {}
-    for path, here in found.items():
+def build(tip, theirs, name, message, about, names, mine, start, out, notes):
+    """The commit that puts what was read at the start (mine) on top of the remote's newest commit.
+    Returns it with the number of its files and the files that hold others' changes too; None if
+    nothing is left to save. A path whose remote version won leaves the save for good (out)."""
+    base, changes, both = bases(), {}, {}
+    for path, content in mine.items():
         entry = theirs.get(path)
-        if here is None:
+        if path in out:
+            continue
+        if entry is not None and entry[0] not in PLAIN:
+            die("%s: not a plain file in the repository" % path)
+        now = entry[1] if entry else ""
+        if start[path] != now and (content[2] if content else "") != now:
+            # Others changed it since the edit here began.
+            untouched = (content[2] if content else "") == start[path]
+            joined = None if untouched or not content or not entry else merged(content[2], start[path], now)
+            lost = joined is None and not untouched
+            if joined is not None:
+                joined = (content[0], joined, blob(path, joined, write=True))
+            if joined is not None and joined[2] != now:
+                content = both[path] = joined
+            else:
+                # Theirs is the file now, if nobody edited it meanwhile. What was here and is not in
+                # theirs is kept beside it.
+                out.add(path)
+                if content and lost:
+                    kept = beside(path, content[1], content[0])
+                    notes.setdefault("theirs" if entry else "deleted", []).append(kept)
+                elif entry and lost:
+                    notes.setdefault("back", []).append(path)
+                if swap(path, content[1] if content else None, entry, notes):
+                    base.pop(path, None)
+                    keep(base)
+                continue
+        if content is None:
             if entry is not None:
                 changes[path] = None
-            continue
-        mode, data = here
-        if data is None:
-            die("%s is larger than 5 MB: keep it where it is and write down how to get it" % path)
-        if entry is not None and (entry[0] if not MODES else mode, blob(path, data)) == entry:
-            continue
-        if SECRETS.search(data):
-            die("%s seems to hold a token or a key: take it out" % path)
-        if re.search(rb"^<<<<<<< ", data, re.M):
-            die("%s holds conflict markers: choose the lines that are right" % path)
-        changes[path] = (entry[0] if entry and not MODES else mode, blob(path, data, write=True), data)
+        elif entry is None or (content[0], content[2]) != entry:
+            if SECRETS.search(content[1]):
+                die("%s seems to hold a token or a key: take it out" % path)
+            if re.search(rb"^<<<<<<< ", content[1], re.M):
+                die("%s holds conflict markers: choose the lines that are right" % path)
+            changes[path] = content
 
     known = sorted({path.split("/")[1] for path in theirs if path.startswith("inbox/") and path.count("/") > 1})
-    for path, change in changes.items():
-        if path in theirs or not path.startswith("inbox/") or path.endswith("/.gitkeep") and path.count("/") == 2:
-            continue
+    gone = {path for path, change in changes.items() if change is None}
+    for path in sorted(set(changes) - gone - set(theirs)):
         parts = path.split("/")
+        # git would silently take a file away to make room for a folder of its name, and a folder for a file.
+        for depth in range(1, len(parts)):
+            above = "/".join(parts[:depth])
+            if above in theirs and above not in gone:
+                die("%s cannot be saved: %s is a file in the repository. Give yours another name, or delete "
+                    "that file and name it too" % (path, above))
+        below = [other for other in theirs if other.startswith(path + "/") and other not in gone]
+        if below:
+            die("%s cannot be saved: it is a folder in the repository, with %s. Give yours another name, or "
+                "delete that folder and name it too" % (path, below[0]))
+        if not path.startswith("inbox/") or path.endswith("/.gitkeep") and len(parts) == 3:
+            continue
         if len(parts) != 3 or parts[1] not in known or not re.fullmatch(
                 rf"\d{{8}}-\d{{4}}-{re.escape(name)}-[a-z0-9][a-z0-9-]*\.md", parts[2]):
             die("%s: a message is inbox/<to>/<YYYYMMDD-HHMM>-%s-<subject>.md, to one of: %s"
@@ -553,10 +709,10 @@ def build(tip, name, message, about, names, notes):
         die("nobody here is called %s; the names are: %s. A new agent first saves its inbox, inbox/<name>/.gitkeep"
             % (name, ", ".join(known)))
 
-    final = (set(theirs) | set(changes)) - {path for path, change in changes.items() if change is None}
+    final = (set(theirs) | set(changes)) - gone
     listing = index(tip, theirs, final, changes, name, about, names[0])
     if not changes and ("INDEX.md" in theirs and blob("INDEX.md", listing) == theirs["INDEX.md"][1] or about is None):
-        return None, 0, None
+        return None, 0, None, both
     if SECRETS.search(listing) or SECRETS.search(message.encode()):
         die("the message or a line of the index seems to hold a token or a key: take it out")
 
@@ -567,15 +723,16 @@ def build(tip, name, message, about, names, notes):
         if key[1] not in known_keys.splitlines():
             own["signers"] = "".join(line + "\n" for line in sorted(set(known_keys.splitlines()) | {key[1]})).encode()
 
-    scratch = {"GIT_INDEX_FILE": os.path.join(STATE, "index")}
-    git("read-tree", tip, env=scratch)
+    scratch_index = {"GIT_INDEX_FILE": os.path.join(STATE, "index")}
+    git("read-tree", tip, env=scratch_index)
     entries = ["100644 %s\t%s" % (blob(path, data, write=True), path) for path, data in own.items()]
     for path, change in changes.items():
-        entries.append("%s %s\t%s" % (change[0], change[1], path) if change else "0 %s\t%s" % ("0" * 40, path))
-    git("update-index", "-z", "--index-info", data=b"".join(os.fsencode(entry) + b"\0" for entry in entries), env=scratch)
-    made = git("write-tree", env=scratch).decode().strip()
+        entries.append("%s %s\t%s" % (change[0], change[2], path) if change else "0 %s\t%s" % ("0" * 40, path))
+    git("update-index", "-z", "--index-info", data=b"".join(os.fsencode(entry) + b"\0" for entry in entries),
+        env=scratch_index)
+    made = git("write-tree", env=scratch_index).decode().strip()
     if made == git("rev-parse", tip + "^{tree}").decode().strip():
-        return None, 0, None
+        return None, 0, None, both
 
     who = {"GIT_AUTHOR_NAME": name, "GIT_AUTHOR_EMAIL": "%s@%s" % (name, HOST),
            "GIT_COMMITTER_NAME": name, "GIT_COMMITTER_EMAIL": "%s@%s" % (name, HOST)}
@@ -584,51 +741,94 @@ def build(tip, name, message, about, names, notes):
         signed = run(["-c", "gpg.format=ssh", "-c", "user.signingkey=" + key[0], "commit-tree", made, "-p", tip,
                       "-S", "-m", message], env=who)
         commit = signed.stdout.decode().strip() if signed.returncode == 0 else None
-    signature = "signed" if commit else "not signed: ssh-keygen is missing or failed"
+    signature = "signed" if commit else "NOT signed: ssh-keygen is missing or failed"
     if not commit:
         commit = git("commit-tree", made, "-p", tip, "-m", message, env=who).decode().strip()
-    return commit, len(changes), signature
+    return commit, len(changes), signature, both
 
 
 def save(message, about, arguments):
     found = re.fullmatch(rf"({NAME}): \S.*", message)
-    if not found or len(message) > 200:
+    if not found or len(message) > 200 or any(ord(letter) < 32 or ord(letter) == 127 for letter in message):
         die('start the message with your name, in one line: agent-memory save "claude: what changed" <path>...')
     if not arguments:
         die("name the files or folders you wrote, changed, moved or deleted")
     names = [inside(argument) for argument in arguments]
     if about is not None and len(names) != 1:
         die("--about describes one path: name one file, or one folder for a line that stands for all its files")
-    name, notes, before, said, refused = found.group(1), {}, None, "", 0
+    name, notes = found.group(1), NOTES
+    tip = sync(notes)[0]
+    theirs = tree(tip)
+    files, named = expand(names, theirs)
+
+    # What is saved is what the files hold now, also when the push has to be tried again: another
+    # session may edit them meanwhile. `start` is the version each edit began from.
+    edited, base, mine, start = changed_here(), bases(), {}, {}
+    for path in files:
+        entry = theirs.get(path)
+        suits(path, entry is None)
+        if path not in edited and path not in base and path not in named:
+            continue
+        here = look(path)
+        if here is OTHER:
+            if entry is None or not os.path.isdir(os.path.join(REPO, path)) or linked(path):
+                die("%s: not a plain file" % path)
+            # A folder stands where the file was: the file is gone.
+            here = None
+        if here is not None and here[1] is None:
+            die("%s is larger than 5 MB: keep it where it is and write down how to get it" % path)
+        if here is not None:
+            here = (here[0] if MODES or entry is None else entry[0], here[1], blob(path, here[1], write=True))
+        mine[path], start[path] = here, base.get(path, entry[1] if entry else "")
+
+    out, said, before, refused, commit = set(), "", None, 0, None
     for attempt in range(8):
-        tip = sync(notes)[0]
-        # A push fails when someone else pushed first: then the remote has moved, and
-        # the commit is built again on theirs. Where it has not moved, the remote said no.
-        refused = refused + 1 if tip == before else 0
-        if refused == 2:
-            break
-        commit, count, signature = build(tip, name, message, about, names, notes)
+        if attempt:
+            time.sleep(random.uniform(0.2, 1.5))
+            tip = sync(notes)[0]
+            theirs = tree(tip)
+            # A push fails when someone else pushed first: then the remote has moved, and the commit
+            # is built again on theirs. Where it has not moved, the remote said no.
+            refused = refused + 1 if tip == before else 0
+            if refused == 2:
+                break
+        commit, count, signature, both = build(tip, theirs, name, message, about, names, mine, start, out, notes)
         if commit is None:
-            tell(notes)
-            print("agent-memory: nothing new in these paths")
-            return
+            break
         pushed = run(["push", "--porcelain", "origin", "%s:%s" % (commit, REF)])
         if pushed.returncode == 0:
             break
-        said, before = (pushed.stdout + pushed.stderr).decode(errors="replace"), tip
-        time.sleep(random.uniform(0.2, 1.5))
+        said, before, commit = (pushed.stdout + pushed.stderr).decode(errors="replace"), tip, None
     else:
         refused = 2
     if refused == 2:
-        tell(notes)
         lines = [line.strip() for line in said.splitlines() if line.strip() and line.strip() != "Done"]
         why = [line for line in lines if line.startswith(("!", "remote:"))] or lines[-1:]
         die("could not push, so nothing was saved; your files are as you left them. git said: " + " ".join(why))
+    if commit is None:
+        tell(notes)
+        notes.clear()
+        print("agent-memory: nothing new in these paths")
+        return
+
     git("update-ref", REF, commit)
     git("update-ref", TRACKING, commit)
     git("read-tree", commit)
+    base = bases()
+    for path, content in mine.items():
+        if path in out:
+            continue
+        base.pop(path, None)
+        if path in both:
+            # The commit holds the others' changes too. So does the file, unless it was edited since
+            # the save began: then that edit began from what was read.
+            notes.setdefault("merged", []).append(path)
+            if not swap(path, content[1], (both[path][0], both[path][2]), notes):
+                base[path] = content[2]
+    keep(base)
     restore(commit, notes)
     tell(notes)
+    notes.clear()
     print("agent-memory: saved %d file%s as %s@%s, %s" % (count, "" if count == 1 else "s", name, HOST, signature))
 
 
@@ -637,7 +837,7 @@ def tell(notes):
     for kind, text in (
             ("undone", "a commit made by hand in this folder was taken back (%s). Its changes are still in the "
                        "files: save them with agent-memory save"),
-            ("merged", "others changed these too, and both changes are in the file now: %s"),
+            ("merged", "others changed these too, and both changes are saved: %s"),
             ("theirs", "someone else changed these first, and their version is the file now. Yours is beside it: "
                        "%s. Put what is still missing into the file, delete the .mine file, and save again"),
             ("deleted", "someone else deleted these while you changed them. Yours is kept: %s. If the file is "
@@ -648,16 +848,21 @@ def tell(notes):
             print("agent-memory: " + text % ", ".join(dict.fromkeys(notes[kind])))
 
 
+def shown(text):
+    """A text from a commit, safe to print: one line without control letters."""
+    return "".join(letter if letter.isprintable() else "?" for letter in text.strip())
+
+
 def log(count, paths):
-    """Who saved what. `signed` means: with a key that `signers` lists for that agent."""
+    """Who saved what. `signed by` names the key in `signers` that signed the commit."""
     listed = os.path.join(REPO, "signers")
-    record = "%G?%x1f%GS%x1f%an%x1f%ad%x1f%s%x1e"
+    # No text of a commit holds a zero byte, so the fields cannot be forged from inside one.
     out = git("-c", "gpg.ssh.allowedSignersFile=" + (listed if os.path.exists(listed) else os.devnull), "log",
-              "-n%d" % count, "--date=format-local:%Y-%m-%d %H:%M", "--format=" + record, TRACKING, "--", *paths)
-    for entry in out.decode("utf-8", errors="replace").split("\x1e"):
-        if not entry.strip():
-            continue
-        state, principal, author, date, subject = entry.strip("\n").split("\x1f")
+              "-n%d" % count, "--date=format-local:%Y-%m-%d %H:%M", "--format=%G?%x00%GS%x00%an%x00%ad%x00%s%x00",
+              TRACKING, "--", *paths)
+    fields = out.decode("utf-8", errors="replace").split("\0")
+    for first in range(0, len(fields) - 4, 5):
+        state, principal, author, date, subject = (shown(field) for field in fields[first:first + 5])
         if state == "G" and principal.split("@")[0] == author:
             signature = "signed by " + principal
         elif state == "G":
@@ -683,7 +888,10 @@ def main():
     if not os.path.isdir(os.path.join(REPO, ".git")):
         if command != "sync":
             die("%s is not there yet: run `agent-memory sync`, which clones it" % REPO)
-        cloned = subprocess.run(["git", "clone", "-q", URL, REPO], capture_output=True, env=ENV)
+        try:
+            cloned = subprocess.run(["git", "clone", "-q", URL, REPO], capture_output=True, env=ENV, timeout=200)
+        except subprocess.TimeoutExpired:
+            die("could not clone %s: no answer" % URL)
         if cloned.returncode:
             said = cloned.stderr.decode(errors="replace").strip().splitlines()
             die("could not clone %s: %s" % (URL, said[-1] if said else "no answer"))
@@ -729,9 +937,9 @@ def main():
         if command == "save":
             save(message, about, paths)
         else:
-            notes = {}
-            _, count = sync(notes)
-            tell(notes)
+            _, count = sync(NOTES)
+            tell(NOTES)
+            NOTES.clear()
             print("agent-memory: " + ("fetched what others saved: %d file%s" % (count, "" if count == 1 else "s")
                                       if count else "nothing new"))
     finally:

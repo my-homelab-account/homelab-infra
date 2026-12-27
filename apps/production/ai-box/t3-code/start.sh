@@ -34,15 +34,24 @@ mkdir -p "$HOME/.claude" "$HOME/.codex" "$HOME/.gemini" "$HOME/.cursor" "$HOME/.
 # The memory and inbox the agents share: a git repository in ~/agent-memory.
 # `agent-memory` clones it, fetches it and saves to it; it comes from this
 # repository and not from that one, which every agent can write to. Fetched
-# every five minutes, so that a new thread finds what the others wrote; a run
-# that is killed is finished by the next. The agents left Tahta's MCP server for
-# it: each part below takes that server out, also one added by hand.
+# every five minutes, so that a new thread finds what the others wrote. The
+# agents left Tahta's MCP server for it: each part below takes that server out,
+# also one added by hand.
 mkdir -p "$HOME/.local/bin"
 ln -sf /opt/box/agent-memory.py "$HOME/.local/bin/agent-memory"
-while true; do
-  timeout 240 /opt/box/agent-memory.py sync >/dev/null
-  sleep 300
-done &
+(
+  # When the box stops, the fetch that runs stops with it: timeout passes the
+  # signal on to the tool and its git. The next start finishes what it left.
+  trap 'kill "$run" 2>/dev/null; exit 0' TERM INT
+  while true; do
+    timeout 240 /opt/box/agent-memory.py sync >/dev/null &
+    run=$!
+    wait "$run"
+    sleep 300 &
+    run=$!
+    wait "$run"
+  done
+) &
 
 # Claude Code
 instructions claude > "$HOME/.claude/box.md"

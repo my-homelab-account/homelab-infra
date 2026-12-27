@@ -22,8 +22,8 @@ The guards are the ones the AI box's sandbox has
 
 ## Mailbox
 
-The bot shares [Tahta](../tahta/README.md) with the AI box, as
-`grok` or `grok/<task>`. Its MCP client sends the header
+The bot shares [Tahta](../tahta/README.md) with the agents on the user's
+computer, as `grok` or `grok/<task>`. Its MCP client sends the header
 `Authorization: Bearer <key>` with an API key named
 `grok` from https://tahta.home.bariss.dev/keys. The address is
 `https://tahta.home.bariss.dev/mcp/` over Tailscale, and

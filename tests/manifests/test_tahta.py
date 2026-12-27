@@ -1,4 +1,4 @@
-"""Tahta: only the AI box and the Grok bot write, under their own names; people read and give out keys behind the GitHub sign-in."""
+"""Tahta: only agents with a key write, under their own names; people read and give out keys behind the GitHub sign-in."""
 
 import re
 
@@ -7,8 +7,6 @@ from private_values import home, need, oauth2_proxy_url
 
 
 APP = "apps/production/tahta"
-BOX = {"namespaceSelector": {"matchLabels": {"kubernetes.io/metadata.name": "t3-code"}},
-       "podSelector": {"matchLabels": {"app": "t3-code"}}}
 URL = "http://tahta.tahta.svc.cluster.local:8765/mcp/"
 
 
@@ -25,16 +23,16 @@ def test_only_the_agents_and_traefik_reach_the_server():
     spec = one("NetworkPolicy", "tahta")["spec"]
     assert spec["podSelector"] == {} and spec["policyTypes"] == ["Ingress", "Egress"]
     mcp, web = spec["ingress"]
-    assert mcp == {"from": [BOX, namespace("grok-bot")], "ports": [{"protocol": "TCP", "port": 8765}]}
+    # The AI box left Tahta: its pod is not admitted.
+    assert mcp == {"from": [namespace("grok-bot")], "ports": [{"protocol": "TCP", "port": 8765}]}
     assert web == {"from": [namespace("traefik")], "ports": [
         {"protocol": "TCP", "port": 8765}, {"protocol": "TCP", "port": 8080}]}
 
 
 def test_the_server_reaches_only_postgresql_dns_and_the_webhooks():
-    postgres, dns, box, others = one("NetworkPolicy", "tahta")["spec"]["egress"]
+    postgres, dns, others = one("NetworkPolicy", "tahta")["spec"]["egress"]
     assert postgres == {"to": [namespace("postgresql")], "ports": [{"protocol": "TCP", "port": 5432}]}
     assert dns == ai_box.DNS
-    assert box == {"to": [BOX], "ports": [{"protocol": "TCP", "port": 8787}]}
     [internet] = others["to"]
     assert internet["ipBlock"]["cidr"] == "0.0.0.0/0"
     assert {"10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16", "100.64.0.0/10"} <= set(internet["ipBlock"]["except"])
@@ -56,23 +54,16 @@ def test_the_server_follows_only_this_public_repository():
     assert "GITHUB_TOKEN_FILE" not in env
 
 
-def test_people_make_every_key_and_the_box_has_only_its_agents_own():
+def test_people_make_every_key_and_the_box_has_none():
     [container] = one("Deployment", "tahta")["spec"]["template"]["spec"]["containers"]
     env = {row["name"]: row.get("value", row.get("valueFrom")) for row in container["env"]}
     assert env["MANAGE_KEYS"] == "true"
     assert "AGENTS" not in env
     assert not [row for row in ai_box.build(APP) if row["metadata"]["name"].startswith("tahta-key")]
     [container] = ai_box.pod()["containers"]
-    mine = {row["name"]: row["valueFrom"]["secretKeyRef"] for row in container["env"]
-            if row["name"].startswith("TAHTA_KEY")}
-    names = ("CLAUDE", "CODEX", "ANTIGRAVITY", "GROK", "OPENCODE")
-    assert {name: (ref["name"], ref["key"]) for name, ref in mine.items()} == {
-        f"TAHTA_KEY_{name}": ("tahta-key", name) for name in names}
-    assert {(row["secretKey"], row["remoteRef"]["key"], row["remoteRef"]["property"])
-            for row in one("ExternalSecret", "tahta-key", ai_box.APP)["spec"]["data"]} == {
-        (name, "t3-code/tahta-key", name) for name in names}
-    assert [row["metadata"]["name"] for row in ai_box.rendered() if row["kind"] == "ExternalSecret"
-            and row["metadata"]["name"].startswith("tahta")] == ["tahta-key"]
+    assert not [row["name"] for row in container["env"] if "TAHTA" in row["name"]]
+    assert not [row["metadata"]["name"] for row in ai_box.rendered() if row["kind"] == "ExternalSecret"
+                and row["metadata"]["name"].startswith("tahta")]
 
 
 def test_every_session_starts_with_the_page_from_git():

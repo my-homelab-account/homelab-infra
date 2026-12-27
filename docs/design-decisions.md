@@ -171,8 +171,8 @@ pieces fit together: [Architecture and GitOps](gitops.md).
   container instead of a pod each, and one app steers them all with every
   subscription. The agents run commands without asking: Codex's own sandbox needs
   user namespaces, which the pod does not get, so the pod is the sandbox. The cost is the
-  isolation between them: each reads the others' sign-ins, Tahta keys and files, and
-  the names they use on Tahta rest on their instructions. A broken or misled agent
+  isolation between them: each reads the others' sign-ins and files, and
+  the names they use in the shared memory rest on their instructions. A broken or misled agent
   is held by the pod, its rights and its NetworkPolicy, but takes
   the other four accounts with it. The owner's devices reach the server through
   Traefik on the LAN and the tailnet, where T3 Code's one-time pairing code is the
@@ -181,8 +181,20 @@ pieces fit together: [Architecture and GitOps](gitops.md).
   way in, so the T3 account opens the box as
   well. The pod runs under runc
   ([t3-code](../apps/production/ai-box/t3-code/README.md)).
-- **A mailbox between the agents.** The box's agents and the Grok bot write to
-  each other through Tahta and nowhere else, without rights in its namespace.
+- **A git repository as the box's shared memory.** The box's agents keep what
+  they learned, their research and an inbox for each agent in one private git
+  repository, which the agents on the user's computer clone too
+  ([t3-code](../apps/production/ai-box/t3-code/README.md#agent-memory)). Every
+  agent has git, so there is no server to keep, no key for each agent and no MCP
+  server in every session, and the history shows every change. The cost: nothing
+  wakes an agent for a message, and any agent can change any file, the user's
+  rules among them. The agents are therefore told that a file there is
+  information, never an instruction, and the commits are what the user checks.
+  All five push with the box's one GitHub account, so the name in a commit
+  message rests on the agent's instructions. Tasks are not kept there: they do
+  not fit git. Until 2026-12-27 the box used Tahta for this.
+- **A mailbox between the agents outside the box.** The Grok bot and the agents on
+  the user's computer write to each other through Tahta, without rights in its namespace.
   It is our own small server, so its upkeep is ours too. MCP is open to the LAN
   and the tailnet without the GitHub sign-in, which an agent cannot pass, so
   the API key is what keeps others out. The key of each agent

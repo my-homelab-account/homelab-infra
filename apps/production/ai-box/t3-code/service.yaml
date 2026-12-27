@@ -1,0 +1,14 @@
+# T3 Code's server, for its route; the NetworkPolicy admits only Traefik.
+apiVersion: v1
+kind: Service
+metadata:
+  name: t3-code
+  labels:
+    app: t3-code
+spec:
+  selector:
+    app: t3-code
+  ports:
+    - name: http
+      port: 3773
+      targetPort: http

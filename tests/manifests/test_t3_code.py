@@ -1,4 +1,4 @@
-"""The T3 Code box runs five agents behind one server, each under its own name on Tahta."""
+"""The T3 Code box runs five agents behind one server; they share their memory in a git repository."""
 
 import json
 import os
@@ -11,15 +11,11 @@ import pytest
 
 import test_ai_box as ai_box
 from adguard_rules import CLUSTER, resolve
-from test_tahta import URL
 
 
-# The agents' names on Tahta, and with the person they belong to, as a wake names them.
+# The agents' names in agent-memory.
 AGENTS = ("claude", "codex", "antigravity", "grok-build", "opencode")
-WHOLE = tuple(f"{agent}@baris" for agent in AGENTS)
 BROWSER = "http://t3-code-browser.t3-code.svc.cluster.local:8931/mcp"
-# T3 Code's id of each agent; Grok Build kept the one of the Cursor SDK.
-PROVIDERS = dict(zip(WHOLE, ("claudeAgent", "codex", "antigravity", "cursor", "opencode")))
 
 
 def container():
@@ -31,8 +27,10 @@ def test_only_traefik_and_t3_connect_lead_to_the_server():
     env = ai_box.env(container())
     assert env["T3CODE_HOST"] == "0.0.0.0"
     assert env["ENABLE_CLAUDEAI_MCP_SERVERS"] == "false"
-    assert {port["name"]: port["containerPort"] for port in container()["ports"]} == {"http": 3773, "wake": 8787}
-    assert ai_box.one("Service", "t3-code")["spec"]["ports"][1:] == [{"name": "http", "port": 3773, "targetPort": "http"}]
+    assert {port["name"]: port["containerPort"] for port in container()["ports"]} == {"http": 3773}
+    service = ai_box.one("Service", "t3-code")["spec"]
+    assert service["selector"] == {"app": "t3-code"}
+    assert service["ports"] == [{"name": "http", "port": 3773, "targetPort": "http"}]
     # The server starts without a T3 account.
     assert "t3 connect" not in ai_box.files()["start.sh"]
 
@@ -65,31 +63,68 @@ def test_the_agents_come_from_their_vendors():
         assert install in start, install
 
 
-def test_every_agent_has_the_browser_and_its_own_mailbox():
+def test_every_agent_has_the_browser():
     files = ai_box.files()
     codex = tomllib.loads(files["codex.toml"])
-    assert codex["mcp_servers"] == {"playwright": {"url": BROWSER},
-                                    "tahta": {"url": URL, "bearer_token_env_var": "TAHTA_KEY_CODEX"}}
+    assert codex["mcp_servers"] == {"playwright": {"url": BROWSER}}
     assert codex["features"] == {"apps": False} and codex["allow_login_shell"] is False
     assert codex["projects"] == {"/home/vscode/homelab-t3-code-agent": {"trust_level": "trusted"}}
     assert {"name": "box", "mountPath": "/etc/codex/config.toml", "subPath": "codex.toml",
             "readOnly": True} in container()["volumeMounts"]
-    assert json.loads(files["grok-mcp.json"])["mcpServers"] == {
-        "playwright": {"url": BROWSER},
-        "tahta": {"url": URL, "headers": {"Authorization": "Bearer ${env:TAHTA_KEY_GROK}"}}}
+    assert json.loads(files["grok-mcp.json"])["mcpServers"] == {"playwright": {"url": BROWSER}}
     assert json.loads(files["opencode.json"])["mcp"]["servers"] == {
-        "playwright": {"type": "remote", "url": BROWSER, "oauth": False},
-        "tahta": {"type": "remote", "url": URL, "oauth": False,
-                  "headers": {"Authorization": "Bearer {env:TAHTA_KEY_OPENCODE}"}}}
-    start = files["start.sh"]
-    assert f"tahta={URL}\n" in start
-    assert '--header "Authorization: Bearer $TAHTA_KEY_CLAUDE"' in start
-    assert '--header "Authorization: Bearer $TAHTA_KEY_ANTIGRAVITY" tahta "$tahta"' in start
+        "playwright": {"type": "remote", "url": BROWSER, "oauth": False}}
 
 
-def test_a_new_thread_of_claude_and_codex_looks_at_tahta():
+def test_nothing_of_tahta_is_left_in_the_box():
+    """No key, no webhook and no MCP server: the agents share a git repository instead."""
+    assert not [name for name in ai_box.env(container()) if "TAHTA" in name or "WAKE" in name]
     files = ai_box.files()
-    look = {"type": "command", "command": "/opt/box/tahta-waiting.sh TAHTA_KEY_CLAUDE", "timeout": 5}
+    assert not {"wake.sh", "wake.mjs", "tahta-waiting.sh"} & set(files)
+    for name, text in files.items():
+        assert "TAHTA" not in text and "tahta.tahta.svc" not in text and "open_session" not in text, name
+    assert "wake.mjs" not in files["setup.sh"]
+    # A server that was added by hand goes at the next start too.
+    start = files["start.sh"]
+    for line in ("claude mcp remove -s user tahta", "codex mcp remove tahta", "agy mcp remove tahta",
+                 'without .mcpServers.tahta "$HOME/.cursor/mcp.json"',
+                 'without .mcp.servers.tahta "$HOME/.config/opencode/opencode.json"'):
+        assert line in start, line
+
+
+@pytest.mark.skipif(not shutil.which("jq") or os.name == "nt", reason="needs jq and a Linux shell")
+def test_a_restart_takes_tahta_out_of_settings_and_keeps_the_rest(tmp_path):
+    start = ai_box.files()["start.sh"]
+    functions = start[start.index("# Writes the box's settings"):start.index("mkdir -p")]
+    settings = tmp_path / "mcp.json"
+    settings.write_text(json.dumps({"mcpServers": {"tahta": {"command": "x"}, "mine": {"url": "y"}}, "other": 1}))
+    box = tmp_path / "box.json"
+    box.write_text(json.dumps({"mcpServers": {"playwright": {"url": BROWSER}}}))
+    script = f'{functions}\nmerge "{box}" "{settings}"\nwithout .mcpServers.tahta "{settings}"\nwithout .mcpServers.tahta "{tmp_path}/none.json"\n'
+    result = subprocess.run(["bash", "-c", script], capture_output=True, text=True, timeout=20)
+    assert (result.returncode, result.stderr) == (0, "")
+    assert json.loads(settings.read_text()) == {
+        "mcpServers": {"mine": {"url": "y"}, "playwright": {"url": BROWSER}}, "other": 1}
+    assert not (tmp_path / "none.json").exists()
+
+
+def test_the_box_keeps_a_clone_of_the_shared_memory_fresh():
+    start = ai_box.files()["start.sh"]
+    assert 'memory="$HOME/agent-memory"' in start
+    assert 'git clone -q https://github.com/barissekerciler/agent-memory "$memory"' in start
+    # The repository's own command fetches and pushes; it never touches a file nobody named.
+    assert '"$memory/save" >/dev/null 2>&1\n  sleep 300\ndone &' in start
+    assert start.index('"$memory/save"') < start.index("t3 serve &")
+    box = ai_box.files()["box.md"]
+    for agent in AGENTS:
+        assert f"`{agent}`" in box, agent
+    for word in ("`~/agent-memory`", "`AGENTS.md`", "`MEMORY.md`", "`INDEX.md`", "`inbox/<your name>/`", "./save"):
+        assert word in box, word
+
+
+def test_a_new_thread_of_claude_and_codex_looks_at_the_shared_memory():
+    files = ai_box.files()
+    look = {"type": "command", "command": "/opt/box/memory-waiting.sh claude", "timeout": 5}
     # Only a new thread: after "resume" and "compact" the agent has heard it.
     assert json.loads(files["claude-managed.json"]) == {
         "hooks": {"SessionStart": [{"matcher": "startup", "hooks": [look]}]}}
@@ -97,7 +132,7 @@ def test_a_new_thread_of_claude_and_codex_looks_at_tahta():
     assert tomllib.loads(files["codex-requirements.toml"]) == {"hooks": {
         "managed_dir": "/opt/box",
         "SessionStart": [{"matcher": "startup", "hooks": [
-            {**look, "command": "/opt/box/tahta-waiting.sh TAHTA_KEY_CODEX"}]}]}}
+            {**look, "command": "/opt/box/memory-waiting.sh codex"}]}]}}
     for path, name in (("/etc/claude-code/managed-settings.json", "claude-managed.json"),
                        ("/etc/codex/requirements.toml", "codex-requirements.toml")):
         assert {"name": "box", "mountPath": path, "subPath": name,
@@ -105,38 +140,47 @@ def test_a_new_thread_of_claude_and_codex_looks_at_tahta():
 
 
 @pytest.mark.skipif(os.name == "nt", reason="needs a Linux shell")
-def test_looking_at_tahta_never_holds_a_thread_up(tmp_path):
-    """The key comes from T3 Code or from OpenBao; without one, or without Tahta, nothing is said."""
+def test_a_new_thread_hears_the_memory_its_mail_and_its_projects(tmp_path):
+    """The hook reads the clone as it is, without the network; without a clone nothing is said."""
     script = tmp_path / "look.sh"
-    script.write_text(ai_box.files()["tahta-waiting.sh"], encoding="utf-8")
-    curl = tmp_path / "curl"
+    script.write_text(ai_box.files()["memory-waiting.sh"], encoding="utf-8")
+    home, work = tmp_path / "home", tmp_path / "work"
+    for folder in (home, work / "codeview" / ".git", work / "polymarket-wallets"):
+        folder.mkdir(parents=True)
 
-    def look(answer, **env):
-        curl.write_text(f'#!/bin/bash\necho "$@" > {tmp_path}/asked\ncat > {tmp_path}/sent\n{answer}\n', encoding="utf-8")
-        curl.chmod(0o755)
-        (tmp_path / "asked").unlink(missing_ok=True)
-        result = subprocess.run(["bash", str(script), "TAHTA_KEY_CLAUDE"], cwd=tmp_path, capture_output=True,
-                                text=True, timeout=20, env={"PATH": f"{tmp_path}:{os.environ['PATH']}", **env})
+    def look(agent, cwd):
+        result = subprocess.run(["bash", str(script), agent], cwd=cwd, capture_output=True, text=True, timeout=20,
+                                env={"PATH": os.environ["PATH"], "HOME": str(home)})
         assert (result.returncode, result.stderr) == (0, "")
-        return result.stdout, (tmp_path / "asked").read_text() if (tmp_path / "asked").exists() else ""
+        return result.stdout
 
-    assert look("echo news") == ("", "")
-    assert look("exit 28", TAHTA_API_KEY="hand")[0] == ""
-    for env in ({"TAHTA_API_KEY": "hand"}, {"TAHTA_KEY_CLAUDE": "hand"}):
-        said, asked = look("echo news", **env)
-        assert said == "news\n"
-        assert f"folder={tmp_path}" in asked and asked.strip().endswith(URL.replace("/mcp/", "/waiting"))
-        # Other programs on the box can read a command line.
-        assert "hand" not in asked and (tmp_path / "sent").read_text() == "Authorization: Bearer hand\n"
+    assert look("claude", work / "codeview") == ""
+    memory = home / "agent-memory"
+    for folder in ("inbox/claude", "inbox/codex", "codeview", "general", "polymarket"):
+        (memory / folder).mkdir(parents=True)
+    (memory / "inbox/claude/20261227-1310-codex-a-question.md").write_text("# A question\n", encoding="utf-8")
+    (memory / "MEMORY.md").write_text("# Memory\n\n- Answer in the user's language.\n", encoding="utf-8")
+    lines = ["- codeview/research/study.md: a study", *(f"- codeview/guides/g{n}.md: guide {n}" for n in range(10)),
+             "- codeview/start.md: start here", "- general/guides/video.md: make a video",
+             "- polymarket/start.md: polymarket"]
+    (memory / "INDEX.md").write_text("# Index\n\n" + "\n".join(lines) + "\n", encoding="utf-8")
 
-
-def test_a_restart_keeps_tahta_servers_added_by_hand():
-    start = ai_box.files()["start.sh"]
-    # Without a key from OpenBao nothing removes or overwrites them.
-    assert start.index('if [ -n "${TAHTA_KEY_CLAUDE:-}" ]; then') < start.index("claude mcp remove -s user tahta")
-    assert 'keyed "${TAHTA_KEY_GROK:-}" /opt/box/grok-mcp.json .mcpServers.tahta' in start
-    assert 'keyed "${TAHTA_KEY_OPENCODE:-}" /opt/box/opencode.json .mcp.servers.tahta' in start
-    assert "merge /opt/box/" not in start
+    said = look("claude", work / "codeview")
+    assert "Messages that wait in inbox/claude: 1\n  20261227-1310-codex-a-question.md\n" in said
+    assert "Read or start none of it before they say so." in said
+    assert "- Answer in the user's language.\n" in said
+    # The start page first, then the guides: eight lines, and where the rest is.
+    shown = [line for line in said.splitlines() if line.startswith("- codeview/")]
+    assert shown[0] == "- codeview/start.md: start here" and len(shown) == 8
+    assert "study.md" not in said and "  more: grep '^- codeview/' ~/agent-memory/INDEX.md\n" in said
+    # What belongs to no project is always shown, other projects only by their number.
+    assert "- general/guides/video.md: make a video\n" in said and "- polymarket/start.md" not in said
+    assert "Every project: codeview (12) general (1) polymarket (1)" in said
+    # Without mail nothing is said about it. A folder above repositories shows their projects,
+    # and a folder named like a project with more words shows that project.
+    said = look("codex", work)
+    assert "Messages that wait" not in said and "- codeview/start.md: start here\n" in said
+    assert "- polymarket/start.md: polymarket\n" in look("codex", work / "polymarket-wallets")
 
 
 def test_every_agent_reads_its_own_name():
@@ -149,36 +193,8 @@ def test_every_agent_reads_its_own_name():
     assert "$dir/AGENTS.md" not in files["start.sh"]
 
 
-def test_a_wake_opens_a_thread_of_the_agent_that_was_written_to():
-    assert ai_box.env(container())["WAKE_AGENT"] == ",".join(WHOLE)
-    for agent in AGENTS:
-        assert f"`{agent}`" in ai_box.files()["box.md"], agent
-    wake = ai_box.files()["wake.sh"]
-    assert dict(re.findall(r"^  ([\w@-]+)\) provider=(\w+) ;;$", wake, re.M)) == PROVIDERS
+def test_the_agents_that_are_off_by_default_are_turned_on():
     seed = json.loads(ai_box.files()["t3-settings.json"])["providerInstances"]
     # Claude and Codex are on by default.
     assert {name for name, row in seed.items() if row == {"driver": name, "enabled": True}} == {
         "antigravity", "cursor", "opencode"}
-
-
-@pytest.mark.skipif(not shutil.which("node"), reason="needs node")
-def test_the_webhook_takes_only_the_names_of_the_box(tmp_path):
-    """A signed wake for one of the names passes, one for another agent does not."""
-    script = tmp_path / "check.mjs"
-    source = ai_box.files()["wake.mjs"].split("createServer((request")[0]
-    script.write_text(source.replace('import { createServer } from "node:http";', "").replace(
-        "import { createPublicKey, verify }", "import { createPublicKey, generateKeyPairSync, sign, verify }").replace(
-        "x: process.env.TAHTA_PUBLIC_KEY", 'x: pair.publicKey.export({ format: "jwk" }).x').replace(
-        "// One name", 'const pair = generateKeyPairSync("ed25519");\n// One name') + """
-const ask = (agent, resume = "") => {
-  const at = String(Math.floor(Date.now() / 1000));
-  const body = JSON.stringify({ type: "agent.wake", data: { agent, resume, text: "hi", name: "x" } });
-  const signature = "v1a," + sign(null, Buffer.from(`1.${at}.${body}`), pair.privateKey).toString("base64");
-  return check({ "webhook-id": "1", "webhook-timestamp": at, "webhook-signature": signature }, body)?.name ?? null;
-};
-console.log(JSON.stringify([ask("grok-build@baris/task"), ask("codex@baris"), ask("codex@ann"), ask("codex@baris", "../x")]));
-""", encoding="utf-8")
-    result = subprocess.run(["node", str(script)], capture_output=True, text=True, timeout=60,
-                            env={**os.environ, "WAKE_AGENT": ",".join(WHOLE)})
-    assert result.returncode == 0, result.stderr
-    assert json.loads(result.stdout) == ["grok-build@baris", "codex@baris", None, None]

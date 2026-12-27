@@ -4,12 +4,10 @@ apiVersion: kustomize.config.k8s.io/v1alpha1
 kind: Component
 resources:
   - deployment.yaml
-  - service.yaml
   - priorityclass.yaml
   - rbac.yaml
   - networkpolicy.yaml
   - ../../../../../components/ghcr-pull
-  - tahta-key-secret.yaml
 
 components:
   - ../egress
@@ -24,7 +22,6 @@ configMapGenerator:
       - files/mise-tools.txt
       - files/setup.sh
       - files/wait-for-browser.sh
-      - files/wake.mjs
     options:
       disableNameSuffixHash: true
 
@@ -80,23 +77,11 @@ replacements:
         fieldPaths:
           - subjects.0.name
           - subjects.0.namespace
-      - select:
-          kind: ExternalSecret
-          name: tahta-key
-        fieldPaths:
-          - spec.data.0.remoteRef.key
-        options:
-          delimiter: "/"
   - source:
       kind: ConfigMap
       name: box-values
       fieldPath: data.agent
     targets:
-      - select:
-          kind: Deployment
-          name: box
-        fieldPaths:
-          - spec.template.spec.containers.0.env.[name=^WAKE_AGENT$].value
       - select:
           kind: Deployment
           name: box
@@ -154,13 +139,6 @@ replacements:
           - spec.template.spec.priorityClassName
           - spec.template.spec.containers.0.name
           - spec.template.spec.containers.0.env.[name=^BOX$].value
-      - select:
-          kind: Service
-          name: box
-        fieldPaths:
-          - metadata.name
-          - metadata.labels.app
-          - spec.selector.app
       - select:
           kind: NetworkPolicy
           name: box

@@ -12,9 +12,5 @@ apps = false
 [mcp_servers.playwright]
 url = "http://t3-code-browser.t3-code.svc.cluster.local:8931/mcp"
 
-[mcp_servers.tahta]
-url = "http://tahta.tahta.svc.cluster.local:8765/mcp/"
-bearer_token_env_var = "TAHTA_KEY_CODEX"
-
 [projects."/home/vscode/homelab-t3-code-agent"]
 trust_level = "trusted"

@@ -260,7 +260,7 @@ and a namespace-wide one would open the tenant's apps there beyond the
 stricter policies it keeps for them. An app without a login of its own admits
 only its clients: gluetun's proxy only Traefik and the namespaces that browse through
 it, and Tahta
-only the AI box and the Grok bot's pods, and
+only the Grok bot's pods and
 Traefik, for its pages behind the GitHub sign-in and for MCP, where the server
 asks for an API key. WatchParty, built from upstream master, codeview, which reads
 the code of strangers, and Jenkins' build pods have
@@ -271,10 +271,8 @@ Prometheus' ServiceAccount token ([Monitoring](#monitoring)). The AI box's
 two namespaces have egress policies that are allow lists: the internet,
 the Kubernetes API, DNS, Traefik and the namespaces labelled for the box
 (`home.bariss.dev/t3-code-box-client: "true"`), nothing else on the LAN or in the
-cluster. Into the box come only Tahta's webhook, which wakes its agents, and
-Traefik, for T3 Code's server. The box and the Grok bot
-write to each other only through
-[Tahta](../apps/production/tahta/README.md). Through Traefik the box still reaches every home host's route,
+cluster. Into the box comes only
+Traefik, for T3 Code's server. Through Traefik the box still reaches every home host's route,
 those of the private apps included, behind their logins
 ([ai-box](../apps/production/ai-box/README.md#network)).
 

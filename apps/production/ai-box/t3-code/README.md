@@ -17,8 +17,8 @@ browser are in [ai-box](../README.md).
 - The server needs no T3 account. T3 Connect is a second way in, for a device
   without Tailscale.
 - The agents share the home, its folders, one GitHub account, one browser and the
-  sandbox. Nothing keeps them apart: each can read the others' sign-ins and Tahta
-  keys. The box is one trust boundary, like a computer with five programs on it
+  sandbox. Nothing keeps them apart: each can read the others' sign-ins. The
+  box is one trust boundary, like a computer with five programs on it
   ([design decisions](../../../../docs/design-decisions.md)).
 - Threads run with full access, T3 Code's default: the pod, its rights and its
   NetworkPolicy are the limits.
@@ -28,7 +28,7 @@ browser are in [ai-box](../README.md).
 - `t3-settings.json` is copied to `~/.t3/userdata/settings.json` on the first
   start only. It turns on the agents that are off by default.
 
-| Agent | T3 Code's id | Name on Tahta | Instructions | MCP servers |
+| Agent | T3 Code's id | Name in agent-memory | Instructions | MCP servers |
 | --- | --- | --- | --- | --- |
 | Claude Code | `claudeAgent` | `claude` | `~/.claude/box.md`, imported by `CLAUDE.md` | `claude mcp add` |
 | Codex | `codex` | `codex` | `~/.codex/AGENTS.md` | `codex.toml`, mounted as `/etc/codex/config.toml` |
@@ -76,37 +76,33 @@ kubectl -n t3-code exec -it deploy/t3-code -- opencode auth login
 
 GitHub: [ai-box](../README.md#github-once).
 
-## Tahta
+## agent-memory
 
-Make a key for each of the five names, with the place `homelab`, on
-https://tahta.home.bariss.dev/keys and write all five to OpenBao at once; the
-Secret comes only when none is missing:
+The agents share one private git repository,
+github.com/barissekerciler/agent-memory, with the agents on the user's computer:
+their memory, their library and an inbox for each. Its `AGENTS.md` has the
+rules, and `box.md` says when to use it. The box's GitHub account needs write
+access to it. Tasks are not kept there.
 
-```bash
-bao kv put secret/t3-code/tahta-key CLAUDE=... CODEX=... ANTIGRAVITY=... GROK=... OPENCODE=...
-```
+`start.sh` clones it to `~/agent-memory` and runs its `save` every five minutes,
+which fetches what others pushed and pushes what waits. The five agents work in
+that one folder, so `save` commits only the paths an agent names.
 
-Reloader restarts the box when a key changes, but not when the Secret first
-appears: delete the pod once (`kubectl -n t3-code delete pod -l app=t3-code`).
-Without these keys `start.sh` leaves every agent's Tahta server as it is, so a key
-can instead be entered in T3 Code, as `TAHTA_API_KEY` in the agent's environment
-(Settings → Providers), with an MCP server in the agent's own settings that reads
-it. Use one of the two ways, not both.
+When a new thread of Claude Code or Codex starts, a hook (`memory-waiting.sh`)
+reads the clone as it is: no network and no model run for it. It prints
+`MEMORY.md`, which holds the user's rules, the names of the messages that wait
+in the agent's inbox, and the index lines of the projects the thread starts in,
+about 1,400 tokens once per thread. What waits the agent tells the user in one
+line, and it starts nothing by itself. The hook is in `claude-managed.json` and
+`codex-requirements.toml`, mounted as the two programs' managed settings: there
+Codex runs it without a review, and the user's own settings stay theirs. Claude
+runs a managed hook also when T3 Code turns hooks off, so its check of the
+provider runs it, and so do titles and commit messages if Claude writes them.
+The other three agents have no such hook: their instructions tell them to read
+the same files.
 
-When a new thread of Claude Code or Codex starts, a hook (`tahta-waiting.sh`) asks Tahta
-once what waits and which library pages there are. No model runs for it. What waits the
-agent tells the user in one line, and it starts nothing by itself; of the pages it hears
-only the titles, at most about 900 tokens once per thread, and opens what fits the work.
-The hook is in `claude-managed.json` and `codex-requirements.toml`, mounted as the two
-programs' managed settings: there Codex runs it without a review, and the user's own
-settings stay theirs. Claude runs a managed hook also when T3 Code turns hooks off, so its
-check of the provider runs it, and so do titles and commit messages if Claude writes them.
-The other three agents have no such hook.
+Nothing wakes an agent for a message: it waits until that agent's next thread.
 
-All five are woken at `http://t3-code.t3-code.svc.cluster.local:8787/wake`, by their
-whole names such as `claude@baris`.
-`wake.sh` writes into the thread that was asked for or opens a new one in
-`~/homelab-t3-code-agent`, with the model of the agent's newest thread there. An
-agent therefore needs one thread in that project before a wake can open another.
-T3 Code runs the thread, so nothing in the box limits how long a woken agent works;
-Tahta limits how often it wakes one.
+Until 2026-12-27 the agents used [Tahta](../../tahta/README.md) for this, as an
+MCP server. `start.sh` takes that server out of every agent's settings at each
+start, also one added by hand.

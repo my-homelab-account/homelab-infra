@@ -32,7 +32,7 @@ rendered result.
 
 A second box would be a folder like `t3-code` and one like `t3-code-agents`, a
 pair of RoleBindings in `read-access`, a client label of its own on the namespaces it
-reaches, its names in the policies of `postgresql`, `monitoring` and `tahta`, and
+reaches, its names in the policies of `postgresql` and `monitoring`, and
 its sandbox in the lists that name this one (`git grep t3-code-agents`).
 
 ## The box
@@ -44,8 +44,7 @@ its sandbox in the lists that name this one (`git grep t3-code-agents`).
   privilege escalation, so the image's sudo does nothing. Only the init
   container that fills an empty home volume runs as root.
 - `/opt/box` holds two ConfigMaps: `box-common` from the base, and `box`
-  with the box's own files, among them `start.sh`, which starts T3 Code, and
-  `wake.sh`.
+  with the box's own files, among them `start.sh`, which starts T3 Code.
 - `setup.sh` installs, when the home volume is empty, uv and mise into
   `~/.local/bin` and Node into `~/.local/node`: the releases the script names,
   each checked against a SHA-256 from the same origin as the file, which
@@ -57,13 +56,11 @@ its sandbox in the lists that name this one (`git grep t3-code-agents`).
   what is particular to T3 Code.
 - Browser: the `playwright` MCP server is the browser pod beside the box, over
   HTTP. Chromium runs there, away from the box's tokens ([Browser](#browser)).
-- Mailbox: the `tahta` MCP server is shared with the agents on the user's computer
-  and the Grok bot ([tahta](../tahta/README.md)).
-- Waking: `wake.mjs` listens on port 8787 for Tahta's webhook, checks its
-  signature against `TAHTA_PUBLIC_KEY` and that the wake is for one of the names in
-  `WAKE_AGENT`, and runs `wake.sh`, which writes into the
-  thread that was asked for or starts a new one ([Tahta](t3-code/README.md#tahta)).
-  The NetworkPolicy admits only Tahta to this port.
+- Shared memory: the agents share the git repository `agent-memory` with the
+  agents on the user's computer, as their memory, library and inbox. `start.sh`
+  clones it to `~/agent-memory` and fetches it every five minutes
+  ([t3-code](t3-code/README.md#agent-memory)). Nothing wakes an agent, and
+  nothing but Traefik comes into the box.
 - `job.sh` runs heavy work (duckdb, pandas, model fits, bulk downloads) in a
   pod of its own in the sandbox instead of in the box. The box may use 8 GiB, which
   five agents share, and may run on homelab2, which has 8 GB in
@@ -87,8 +84,8 @@ its sandbox in the lists that name this one (`git grep t3-code-agents`).
 The NetworkPolicy is an allow list. The box reaches the internet, the nodes on
 three ports (the Kubernetes API, AdGuard, Traefik's hostPort), cluster DNS, its
 browser's MCP port and the pods of namespaces with its client label
-(`home.bariss.dev/t3-code-box-client: "true"`): its sandbox, traefik, monitoring,
-postgresql and tahta here, and whatever the tenant labels in its own
+(`home.bariss.dev/t3-code-box-client: "true"`): its sandbox, traefik, monitoring
+and postgresql here, and whatever the tenant labels in its own
 repository. No private address range is allowed, so the NAS, the camera, the
 IoT network, the rest of the LAN and the tailnet are out of reach, and so are
 the pods of every namespace without the label, frigate, immich, mail,

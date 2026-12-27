@@ -16,19 +16,31 @@ for cli in claude codex agy opencode; do
   command -v "$cli" >/dev/null || echo "$cli is missing; its agent does not work" >&2
 done
 
-# Prints the instructions of the agent $1, its name on Tahta filled in.
+# Prints the instructions of the agent $1, its name in agent-memory filled in.
 instructions() { sed "s/@NAME@/$1/g" /opt/box/agent.md; cat /opt/box/box.md; }
 # Writes the box's settings $1 into $2 and keeps what else is there.
 merge() {
   [ -s "$2" ] || echo '{}' > "$2"
   if jq -s '.[0] * .[1]' "$2" "$1" > "$2.new"; then mv "$2.new" "$2"; else echo "could not write $2" >&2; fi
 }
-# The box's settings $2 without its Tahta server $3 if there is no key $1: then the
-# agent keeps the one it was given by hand.
-keyed() { if [ -n "$1" ]; then cat "$2"; else jq "del($3)" "$2"; fi; }
+# Takes the server $1 out of the settings $2.
+without() {
+  [ -s "$2" ] || return 0
+  if jq "del($1)" "$2" > "$2.new"; then mv "$2.new" "$2"; else echo "could not write $2" >&2; fi
+}
 mkdir -p "$HOME/.claude" "$HOME/.codex" "$HOME/.gemini" "$HOME/.cursor" "$HOME/.config/opencode" \
   "$HOME/.t3/userdata" "$dir/.cursor/rules"
-tahta=http://tahta.tahta.svc.cluster.local:8765/mcp/
+
+# The memory and inbox the agents share. Fetched every five minutes, so that a
+# new thread finds what the others wrote. The agents left Tahta's MCP server for
+# it: each part below takes that server out, also one added by hand.
+memory="$HOME/agent-memory"
+while true; do
+  [ -d "$memory/.git" ] || git clone -q https://github.com/barissekerciler/agent-memory "$memory" \
+    || echo "could not clone agent-memory; sign in to GitHub (/opt/box/git-login.sh)" >&2
+  [ ! -x "$memory/save" ] || "$memory/save" >/dev/null 2>&1
+  sleep 300
+done &
 
 # Claude Code
 instructions claude > "$HOME/.claude/box.md"
@@ -38,33 +50,28 @@ merge <(echo '{"attribution": {"pr": "", "sessionUrl": false}}') "$HOME/.claude/
 claude mcp remove -s user playwright >/dev/null 2>&1
 claude mcp add -s user --transport http playwright "http://$BROWSER_HOST/mcp" >/dev/null \
   || echo "could not add the playwright MCP server to Claude Code" >&2
-if [ -n "${TAHTA_KEY_CLAUDE:-}" ]; then
-  claude mcp remove -s user tahta >/dev/null 2>&1
-  claude mcp add -s user --transport http tahta "$tahta" \
-    --header "Authorization: Bearer $TAHTA_KEY_CLAUDE" >/dev/null \
-    || echo "could not add the tahta MCP server to Claude Code" >&2
-fi
+claude mcp remove -s user tahta >/dev/null 2>&1
 
 # Codex; its settings are /etc/codex/config.toml.
 instructions codex > "$HOME/.codex/AGENTS.md"
+codex mcp remove tahta >/dev/null 2>&1
 
 # Antigravity
 instructions antigravity > "$HOME/.gemini/GEMINI.md"
 agy mcp add --type http playwright "http://$BROWSER_HOST/mcp" >/dev/null \
   || echo "could not add the playwright MCP server to Antigravity" >&2
-if [ -n "${TAHTA_KEY_ANTIGRAVITY:-}" ]; then
-  agy mcp add --type http --header "Authorization: Bearer $TAHTA_KEY_ANTIGRAVITY" tahta "$tahta" >/dev/null \
-    || echo "could not add the tahta MCP server to Antigravity" >&2
-fi
+agy mcp remove tahta >/dev/null 2>&1
 
 # Grok Build has no instructions file for the whole home. An AGENTS.md in the
 # project would reach the other agents too.
 { printf -- '---\nalwaysApply: true\n---\n'; instructions grok-build; } > "$dir/.cursor/rules/box.mdc"
-merge <(keyed "${TAHTA_KEY_GROK:-}" /opt/box/grok-mcp.json .mcpServers.tahta) "$HOME/.cursor/mcp.json"
+merge /opt/box/grok-mcp.json "$HOME/.cursor/mcp.json"
+without .mcpServers.tahta "$HOME/.cursor/mcp.json"
 
 # OpenCode
 instructions opencode > "$HOME/.config/opencode/AGENTS.md"
-merge <(keyed "${TAHTA_KEY_OPENCODE:-}" /opt/box/opencode.json .mcp.servers.tahta) "$HOME/.config/opencode/opencode.json"
+merge /opt/box/opencode.json "$HOME/.config/opencode/opencode.json"
+without .mcp.servers.tahta "$HOME/.config/opencode/opencode.json"
 
 # First start only: later the settings belong to the user.
 [ -e "$HOME/.t3/userdata/settings.json" ] || cp --no-preserve=mode /opt/box/t3-settings.json "$HOME/.t3/userdata/settings.json"

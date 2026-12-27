@@ -25,7 +25,7 @@ BOX = {"kind": "ServiceAccount", "name": "t3-code", "namespace": "t3-code"}
 PRIVATE = {"frigate", "immich", "mail", "nextcloud", "openbao"}
 # The Grok bot's namespace; the box does not read it.
 GROK = {"grok-bot"}
-# The agents' mailbox: they reach its Service and read nothing in its namespace.
+# Tahta's namespace: the box reads nothing there.
 MAILBOX = {"tahta"}
 # Namespaces that exist without a manifest in this repository.
 BUILT_IN = {"default", "flux-system", "kube-system"}
@@ -109,7 +109,7 @@ def test_the_box_preempts_rather_than_waits():
     assert priority["value"] > 0
 
 
-def test_only_tahta_and_traefik_reach_the_box():
+def test_only_traefik_reaches_the_box():
     assert {(row["kind"], row["metadata"]["name"]) for row in rendered()
             if row["kind"] in {"Service", "Ingress", "IngressRoute"}} == {
         ("Service", "t3-code"), ("Ingress", "t3-code"),
@@ -118,11 +118,8 @@ def test_only_tahta_and_traefik_reach_the_box():
     policy = one("NetworkPolicy", "t3-code")
     assert policy["spec"]["podSelector"] == {"matchLabels": {"app": "t3-code"}}
     assert policy["spec"]["policyTypes"] == ["Ingress", "Egress"]
-    # Tahta's webhook, and T3 Code's server from its route.
+    # T3 Code's server, from its route.
     assert policy["spec"]["ingress"] == [
-        {"from": [{"namespaceSelector": {"matchLabels": {"kubernetes.io/metadata.name": "tahta"}},
-                   "podSelector": {"matchLabels": {"app": "tahta"}}}],
-         "ports": [{"protocol": "TCP", "port": 8787}]},
         {"from": [{"namespaceSelector": {"matchLabels": {"kubernetes.io/metadata.name": "traefik"}}}],
          "ports": [{"protocol": "TCP", "port": 3773}]}]
 
@@ -222,7 +219,7 @@ def test_only_these_namespaces_admit_the_box():
     # A tenant namespace sets the label in the tenant's repository.
     labelled = {row["metadata"]["name"] for row in everything() if row["kind"] == "Namespace"
                 and CLIENT in (row["metadata"].get("labels") or {})}
-    assert labelled == {"t3-code-agents", "traefik", "monitoring", "postgresql", "tahta"}
+    assert labelled == {"t3-code-agents", "traefik", "monitoring", "postgresql"}
 
 
 def test_the_agents_run_without_root_on_their_subscriptions():

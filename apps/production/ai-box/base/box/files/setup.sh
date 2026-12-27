@@ -1,4 +1,4 @@
-# Sourced by the box's start.sh: tools, the work folder and Tahta's webhook.
+# Sourced by the box's start.sh: tools and the work folder.
 
 command -v uv >/dev/null || curl -LsSf https://astral.sh/uv/0.14.0/install.sh | UV_NO_MODIFY_PATH=1 sh || exit 1
 if [ ! -x "$HOME/.local/node/bin/node" ]; then
@@ -27,6 +27,3 @@ mise upgrade -y || echo "mise could not upgrade every tool" >&2
 dir="$HOME/$HOSTNAME"
 mkdir -p "$dir"
 cd "$dir" || exit 1
-
-# Tahta wakes sessions through this webhook.
-while true; do node /opt/box/wake.mjs; sleep 10; done &

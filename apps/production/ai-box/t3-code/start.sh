@@ -31,14 +31,16 @@ without() {
 mkdir -p "$HOME/.claude" "$HOME/.codex" "$HOME/.gemini" "$HOME/.cursor" "$HOME/.config/opencode" \
   "$HOME/.t3/userdata" "$dir/.cursor/rules"
 
-# The memory and inbox the agents share. Fetched every five minutes, so that a
-# new thread finds what the others wrote. The agents left Tahta's MCP server for
+# The memory and inbox the agents share: a git repository in ~/agent-memory.
+# `agent-memory` clones it, fetches it and saves to it; it comes from this
+# repository and not from that one, which every agent can write to. Fetched
+# every five minutes, so that a new thread finds what the others wrote; a run
+# that is killed is finished by the next. The agents left Tahta's MCP server for
 # it: each part below takes that server out, also one added by hand.
-memory="$HOME/agent-memory"
+mkdir -p "$HOME/.local/bin"
+ln -sf /opt/box/agent-memory.py "$HOME/.local/bin/agent-memory"
 while true; do
-  [ -d "$memory/.git" ] || git clone -q https://github.com/barissekerciler/agent-memory "$memory" \
-    || echo "could not clone agent-memory; sign in to GitHub (/opt/box/git-login.sh)" >&2
-  [ ! -x "$memory/save" ] || "$memory/save" >/dev/null 2>&1
+  timeout 240 /opt/box/agent-memory.py sync >/dev/null
   sleep 300
 done &
 

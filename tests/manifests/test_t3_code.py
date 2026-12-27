@@ -5,6 +5,7 @@ import os
 import re
 import shutil
 import subprocess
+import time
 import tomllib
 
 import pytest
@@ -109,16 +110,20 @@ def test_a_restart_takes_tahta_out_of_settings_and_keeps_the_rest(tmp_path):
 
 
 def test_the_box_keeps_a_clone_of_the_shared_memory_fresh():
-    start = ai_box.files()["start.sh"]
-    assert 'memory="$HOME/agent-memory"' in start
-    assert 'git clone -q https://github.com/barissekerciler/agent-memory "$memory"' in start
-    # The repository's own command fetches and pushes; it never touches a file nobody named.
-    assert '"$memory/save" >/dev/null 2>&1\n  sleep 300\ndone &' in start
-    assert start.index('"$memory/save"') < start.index("t3 serve &")
-    box = ai_box.files()["box.md"]
+    files = ai_box.files()
+    start = files["start.sh"]
+    # The tool comes with the box, read-only: the repository it saves to holds no code that the box runs.
+    assert 'URL = os.environ.get("AGENT_MEMORY_URL") or "https://github.com/barissekerciler/agent-memory"' in files["agent-memory.py"]
+    assert 'ln -sf /opt/box/agent-memory.py "$HOME/.local/bin/agent-memory"' in start
+    assert "timeout 240 /opt/box/agent-memory.py sync >/dev/null\n  sleep 300\ndone &" in start
+    assert start.index("/opt/box/agent-memory.py sync") < start.index("t3 serve &")
+    assert "agent-memory/save" not in start and "git clone" not in start
+    box = files["box.md"]
     for agent in AGENTS:
         assert f"`{agent}`" in box, agent
-    for word in ("`~/agent-memory`", "`AGENTS.md`", "`MEMORY.md`", "`INDEX.md`", "`inbox/<your name>/`", "./save"):
+    for word in ("`~/agent-memory`", "`AGENTS.md`", "`MEMORY.md`", "`INDEX.md`", "`inbox/<your name>/`",
+                 '`agent-memory save "<your name>: <what changed>" <path>...`', "`agent-memory sync`",
+                 "`agent-memory log <path>`"):
         assert word in box, word
 
 
@@ -161,8 +166,10 @@ def test_a_new_thread_hears_the_memory_its_mail_and_its_projects(tmp_path):
     (memory / "inbox/claude/20261227-1310-codex-a-question.md").write_text("# A question\n", encoding="utf-8")
     (memory / "MEMORY.md").write_text("# Memory\n\n- Answer in the user's language.\n", encoding="utf-8")
     lines = ["- codeview/research/study.md: a study", *(f"- codeview/guides/g{n}.md: guide {n}" for n in range(10)),
-             "- codeview/start.md: start here", "- general/guides/video.md: make a video",
-             "- polymarket/start.md: polymarket"]
+             "- codeview/start.md: start here (claude, 2026-12-27)", "- general/guides/video.md: make a video",
+             "- polymarket/start.md: polymarket", "- codeviewer/start.md: another project",
+             "- a.b/start.md: a dot", "- aXb/start.md: no dot", "- two words/start.md: two words",
+             "- -dash/start.md: a dash", "- bad[/start.md: a bracket"]
     (memory / "INDEX.md").write_text("# Index\n\n" + "\n".join(lines) + "\n", encoding="utf-8")
 
     said = look("claude", work / "codeview")
@@ -171,16 +178,52 @@ def test_a_new_thread_hears_the_memory_its_mail_and_its_projects(tmp_path):
     assert "- Answer in the user's language.\n" in said
     # The start page first, then the guides: eight lines, and where the rest is.
     shown = [line for line in said.splitlines() if line.startswith("- codeview/")]
-    assert shown[0] == "- codeview/start.md: start here" and len(shown) == 8
-    assert "study.md" not in said and "  more: grep '^- codeview/' ~/agent-memory/INDEX.md\n" in said
+    assert shown[0] == "- codeview/start.md: start here (claude, 2026-12-27)" and len(shown) == 8
+    assert "study.md" not in said and "  more: grep -F '- codeview/' ~/agent-memory/INDEX.md\n" in said
     # What belongs to no project is always shown, other projects only by their number.
     assert "- general/guides/video.md: make a video\n" in said and "- polymarket/start.md" not in said
-    assert "Every project: codeview (12) general (1) polymarket (1)" in said
+    assert "- codeviewer/" not in said
+    assert "Every project: codeview (12) -dash (1) a.b (1) aXb (1) bad[ (1) codeviewer (1) general (1) polymarket (1) two words (1)" in said
     # Without mail nothing is said about it. A folder above repositories shows their projects,
     # and a folder named like a project with more words shows that project.
     said = look("codex", work)
-    assert "Messages that wait" not in said and "- codeview/start.md: start here\n" in said
+    assert "Messages that wait" not in said and "- codeview/start.md: start here (claude, 2026-12-27)\n" in said
     assert "- polymarket/start.md: polymarket\n" in look("codex", work / "polymarket-wallets")
+    assert look("no such agent", work) == look("../claude", work) == ""
+    # A name is taken as it is written: no pattern, no option, no second word lost.
+    for name, other in (("a.b", "aXb"), ("two words", "two"), ("-dash", "dash"), ("bad[", "bad")):
+        for folder in (name, other):
+            (memory / folder).mkdir(exist_ok=True)
+            (work / folder).mkdir(exist_ok=True)
+        said = look("codex", work / name)
+        assert f"- {name}/start.md: " in said, name
+        assert [line for line in said.splitlines() if line.startswith("- ")][-1].startswith(f"- {name}/"), name
+    assert "- aXb/start.md: no dot\n" in look("codex", work / "aXb") and "- a.b/" not in look("codex", work / "aXb")
+
+
+@pytest.mark.skipif(os.name == "nt", reason="needs a Linux shell")
+def test_the_look_at_the_memory_stays_short_and_quick(tmp_path):
+    """Four hundred projects with long lines, a long memory and much mail: still a page, within the hook's time."""
+    script = tmp_path / "look.sh"
+    script.write_text(ai_box.files()["memory-waiting.sh"], encoding="utf-8")
+    memory, work = tmp_path / "home/agent-memory", tmp_path / "work/p7"
+    work.mkdir(parents=True)
+    lines = []
+    for project in range(400):
+        (memory / f"p{project}").mkdir(parents=True)
+        lines += [f"- p{project}/guides/g{n}.md: " + "long " * 200 for n in range(10)]
+    (memory / "INDEX.md").write_text("# Index\n\n" + "\n".join(lines) + "\n", encoding="utf-8")
+    (memory / "MEMORY.md").write_text("# Memory\n" + "- a rule\n" * 5000, encoding="utf-8")
+    (memory / "inbox/claude").mkdir(parents=True)
+    for number in range(300):
+        (memory / f"inbox/claude/20261227-{number:04}-codex-{'x' * 100}.md").write_text("x\n")
+    began = time.monotonic()
+    result = subprocess.run(["bash", str(script), "claude"], cwd=work, capture_output=True, text=True, timeout=20,
+                            env={"PATH": os.environ["PATH"], "HOME": str(tmp_path / "home")})
+    assert (result.returncode, result.stderr) == (0, "")
+    assert time.monotonic() - began < 3
+    assert len(result.stdout) <= 12_000 and "Messages that wait in inbox/claude: 300\n" in result.stdout
+    assert "- p7/guides/g0.md: long" in result.stdout
 
 
 def test_every_agent_reads_its_own_name():

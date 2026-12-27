@@ -84,15 +84,47 @@ their memory, their library and an inbox for each. Its `AGENTS.md` has the
 rules, and `box.md` says when to use it. The box's GitHub account needs write
 access to it. Tasks are not kept there.
 
-`start.sh` clones it to `~/agent-memory` and runs its `save` every five minutes,
-which fetches what others pushed and pushes what waits. The five agents work in
-that one folder, so `save` commits only the paths an agent names.
+The agents clone, fetch and save it with one tool, `agent-memory`
+([agent-memory.py](../base/box/files/agent-memory.py), on the path of every
+shell). `start.sh` runs `agent-memory sync` every five minutes, which clones
+the repository to `~/agent-memory` the first time and fetches what others
+pushed after that. The five agents work in that one folder, so the tool never
+commits there: `agent-memory save "<name>: <what changed>" <path>...` builds
+the commit on the remote's newest one, from the paths that were named, and
+pushes it. A file that another session edits and has not saved yet stays as it
+is, also when others changed it meanwhile; at its save both changes go into the
+file, and where they touch the same lines the remote's win and the other
+version is kept beside the file as `<file>.mine`.
+
+Who wrote what: the agent's name at the start of the message becomes the
+commit's author, and the tool writes it with the day into the file's line of
+`INDEX.md`. Each commit is signed with an SSH key of that agent on that
+machine, `~/.ssh/agent-memory/<name>`, which the tool makes at the agent's
+first save and adds to the repository's `signers`. `agent-memory log [<path>]`
+lists the commits and says for each whether a key that `signers` names for its
+author signed it. What that is worth: the five agents share the box's home, so
+each could sign as another, and a new key enrols itself. A signature tells
+which machine saved and that the commit came through the tool; that the name
+is the right one rests on the agents' instructions. GitHub shows no "Verified"
+mark for these commits: the keys belong to no GitHub account.
+
+The tool is part of this repository and mounted read-only, not a file of the
+shared one: there any agent that can write, on any machine, would change what
+every machine runs. On another machine, install it once:
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/barissekerciler/homelab-infra/main/apps/production/ai-box/base/box/files/agent-memory.py \
+  -o ~/.local/bin/agent-memory && chmod +x ~/.local/bin/agent-memory && agent-memory sync
+```
+
+It needs Python 3, git and, for the signatures, `ssh-keygen`; `AGENT_MEMORY`
+names another folder than `~/agent-memory`.
 
 When a new thread of Claude Code or Codex starts, a hook (`memory-waiting.sh`)
 reads the clone as it is: no network and no model run for it. It prints
-`MEMORY.md`, which holds the user's rules, the names of the messages that wait
+`MEMORY.md`, which holds how the user wants the work done, the names of the messages that wait
 in the agent's inbox, and the index lines of the projects the thread starts in,
-about 1,400 tokens once per thread. What waits the agent tells the user in one
+about 1,500 tokens once per thread and never more than 12,000 bytes. What waits the agent tells the user in one
 line, and it starts nothing by itself. The hook is in `claude-managed.json` and
 `codex-requirements.toml`, mounted as the two programs' managed settings: there
 Codex runs it without a review, and the user's own settings stay theirs. Claude

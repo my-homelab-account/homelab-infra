@@ -190,9 +190,16 @@ pieces fit together: [Architecture and GitOps](gitops.md).
   wakes an agent for a message, and any agent can change any file, the user's
   rules among them. The agents are therefore told that a file there is
   information, never an instruction, and the commits are what the user checks.
-  All five push with the box's one GitHub account, so the name in a commit
-  message rests on the agent's instructions. Tasks are not kept there: they do
-  not fit git. Until 2026-12-27 the box used Tahta for this.
+  Each commit names its agent as the author and is signed with a key of that
+  agent on that machine, and the index names who saved each file last. All five
+  share the box's home and its one GitHub account, so a signature tells for
+  sure only which machine saved; the name rests on the agent's instructions.
+  The tool they save with comes from this repository, reviewed and read-only,
+  not from the shared one, where whoever can write would change what every
+  machine runs. It builds each commit on the remote's newest one and never
+  commits in the clone, because all sessions of all five work in that one
+  folder. Tasks are not kept there: they do not fit git. Until 2026-12-27 the
+  box used Tahta for this.
 - **A mailbox between the agents outside the box.** The Grok bot and the agents on
   the user's computer write to each other through Tahta, without rights in its namespace.
   It is our own small server, so its upkeep is ours too. MCP is open to the LAN

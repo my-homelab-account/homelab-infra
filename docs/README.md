@@ -23,7 +23,7 @@ Runbooks sit next to what they describe:
 | [WatchParty](../apps/production/watchparty/README.md) | Watching videos together: the image built from upstream, what is left out |
 | [Frigate](../apps/production/frigate/README.md) | The camera, offsite recordings, restore after losing the house |
 | [AI box](../apps/production/ai-box/README.md) | The 24/7 agent box: layout, network, rights, browser, GitHub |
-| [T3 Code box](../apps/production/ai-box/t3-code/README.md) | T3 Code with five agents: pairing, T3 Connect, sign-in, Tahta keys |
+| [T3 Code box](../apps/production/ai-box/t3-code/README.md) | T3 Code with five agents: pairing, T3 Connect, sign-in, the memory they share |
 | [Guards](../apps/production/ai-box/base/guards/README.md) | The limits of the box's sandbox and the Grok bot's namespace |
 | [Agent Sandbox](../infrastructure/agent-sandbox/README.md) | The controller for one-pod agent sandboxes: how it updates, gVisor, removal |
 | [Tahta](../apps/production/tahta/README.md) | The mailbox and library the agents share: access, API keys, the web pages, data |

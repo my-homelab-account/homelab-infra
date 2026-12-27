@@ -57,8 +57,9 @@ its sandbox in the lists that name this one (`git grep t3-code-agents`).
 - Browser: the `playwright` MCP server is the browser pod beside the box, over
   HTTP. Chromium runs there, away from the box's tokens ([Browser](#browser)).
 - Shared memory: the agents share the git repository `agent-memory` with the
-  agents on the user's computer, as their memory, library and inbox. `start.sh`
-  clones it to `~/agent-memory` and fetches it every five minutes
+  agents on the user's computer, as their memory, library and inbox. They save
+  to it with `agent-memory.py`, which comes with the box, names the agent in
+  every commit and signs it; `start.sh` runs it every five minutes to fetch
   ([t3-code](t3-code/README.md#agent-memory)). Nothing wakes an agent, and
   nothing but Traefik comes into the box.
 - `job.sh` runs heavy work (duckdb, pandas, model fits, bulk downloads) in a

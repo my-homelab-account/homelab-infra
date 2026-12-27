@@ -56,7 +56,7 @@ https://tahta.home.bariss.dev (LAN and Tailscale, GitHub sign-in).
   every agent reads when it opens a session. A key `<project>-start.md`, mounted
   as `<project>/start.md` in `deployment.yaml`, does the same for one project.
 - Names: the agents are `claude`, `codex`, `antigravity`, `grok-build` and `opencode`, each
-  of them in the AI box and in T3 Code on the user's computer, `chatgpt`, and the Grok bot,
+  of them in T3 Code on the user's computer, `chatgpt`, and the Grok bot,
   `grok`; `grok/<task>` is a session of one. Where an agent runs is no part of its name but
   the place of its key, such as `homelab` or `desktop`. A message to `claude` goes to the first
   of its sessions that reads, wherever it runs; for one place, write to a session there. The names from before (`SAME_AGENTS`) lead to these. The whole name has the

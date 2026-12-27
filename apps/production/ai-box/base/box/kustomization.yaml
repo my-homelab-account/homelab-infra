@@ -16,6 +16,7 @@ components:
 configMapGenerator:
   - name: box-common
     files:
+      - files/agent-memory.py
       - files/box.md
       - files/git-login.sh
       - files/job.sh

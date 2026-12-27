@@ -134,7 +134,9 @@ of them.
   Pages); dashboard behind the GitHub sign-in, tracker proxied from the blog's
   own host by a Pages Function to `umami.bariss.dev`
 - `tahta` (`apps/production/tahta`): the mailbox and
-  library the AI box's agents and the Grok bot share over MCP, each with an API key;
+  library the agents on the user's computer and the Grok bot share over MCP, each
+  with an API key; the AI box's agents share a git repository instead
+  (`apps/production/ai-box/t3-code/README.md`);
   people read it, give out its API keys and approve the agents' rules, behind the
   GitHub sign-in
 - `codeview` (`apps/production/codeview`): shows the pushes and pull requests of

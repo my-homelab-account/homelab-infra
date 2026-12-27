@@ -91,15 +91,19 @@ the repository to `~/agent-memory` the first time and fetches what others
 pushed after that. The five agents work in that one folder, so the tool never
 commits there: `agent-memory save "<name>: <what changed>" <path>...` builds
 the commit on the remote's newest one, from the paths that were named as they
-are when the save begins, and pushes it. A file that another session edits and
+are when the save begins, before it fetches, and pushes it. A file that another session edits and
 has not saved yet stays as it is, also when others changed it meanwhile; at its
 save both changes go into the file, and where they touch the same lines the
 remote's win and the other version is kept beside the file as `<file>.mine`.
-One thing the tool cannot know is what an editor has read: an agent that writes
+Two things the tool cannot guard. One is what an editor has read: an agent that writes
 a whole file from a copy it read before a fetch undoes what the fetch brought.
 The agents' editors refuse that by the file's changed time, and the
 repository's rules tell every agent to read a file again right before it
-changes it.
+changes it. The other is a program that holds a file open while a fetch
+replaces it: what it writes then goes into the old file, which no path names
+any more, as with git itself. The agents' editors open, write and close a file
+in one step; a program that appends to a file for hours does not belong in the
+clone.
 
 Who wrote what: the agent's name at the start of the message becomes the
 commit's author, and the tool writes it with the day into the file's line of

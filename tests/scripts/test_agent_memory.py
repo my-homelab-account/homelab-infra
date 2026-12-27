@@ -356,6 +356,52 @@ exec '{shutil.which("git")}' "$@"
     assert "line 1, by one\n" in text and "line 10, by an editor\n" in text
 
 
+def test_a_file_written_where_a_folder_stood_while_the_fetch_runs_stays(places, tmp_path):
+    """A folder stands where the remote has a file. Before the tool moves it aside, an editor makes it a file."""
+    one, two, remote = places
+    one.write("p/topic.md", "# Topic, as one saved it\n")
+    one.ok("save", "claude: a topic", "p/topic.md")
+    two.write("p/topic.md/child.md", "# Child\n")
+    (tmp_path / "bin").mkdir()
+    shim = tmp_path / "bin/git"
+    shim.write_text(f"""#!/bin/sh
+case " $* " in *" cat-file --filters --path=p/topic.md "*)
+  [ -e '{tmp_path}/done' ] || {{ : > '{tmp_path}/done'; rm -r '{two.repo}/p/topic.md'
+    printf '# Topic, as an editor wrote it\\n' > '{two.repo}/p/topic.md'; }} ;;
+esac
+exec '{shutil.which("git")}' "$@"
+""")
+    shim.chmod(0o755)
+    two.ok("sync", PATH=f"{tmp_path}/bin:{os.environ['PATH']}")
+    assert (tmp_path / "done").exists()
+    assert two.read("p/topic.md") == "# Topic, as an editor wrote it\n"
+    assert two.git("status", "--porcelain") == " M p/topic.md\n"
+    # It is an edit like any other: saved, it meets what one saved.
+    out = two.ok("save", "codex: a topic", "p/topic.md")
+    assert "p/topic.md.mine" in out and two.read("p/topic.md.mine") == "# Topic, as an editor wrote it\n"
+    assert show(remote, "p/topic.md") == two.read("p/topic.md") == "# Topic, as one saved it\n"
+
+
+def test_what_another_session_writes_while_the_fetch_runs_is_not_in_the_save(places, tmp_path):
+    """The files are read before the fetch, which takes its time: what is written during it is not saved."""
+    one, _, remote = places
+    one.write("p/a.md", "# A\n\nas claude wrote it\n")
+    (tmp_path / "bin").mkdir()
+    shim = tmp_path / "bin/git"
+    shim.write_text(f"""#!/bin/sh
+case " $* " in *" fetch "*)
+  printf '# A\\n\\nas another session wrote it later\\n' > '{one.repo}/p/a.md'; : > '{tmp_path}/done' ;;
+esac
+exec '{shutil.which("git")}' "$@"
+""")
+    shim.chmod(0o755)
+    one.ok("save", "claude: a", "p/a.md", PATH=f"{tmp_path}/bin:{os.environ['PATH']}")
+    assert (tmp_path / "done").exists()
+    assert show(remote, "p/a.md") == "# A\n\nas claude wrote it\n"
+    assert one.read("p/a.md") == "# A\n\nas another session wrote it later\n"
+    assert one.git("status", "--porcelain") == " M p/a.md\n"
+
+
 def test_an_edit_that_was_given_up_leaves_no_trace(places):
     """The version an edit began from is forgotten with the edit, so a later change is not taken for it."""
     one, two, remote = places
@@ -403,7 +449,8 @@ def test_a_file_and_a_folder_of_one_name(places):
     # Two made a folder of that name meanwhile: the remote's file comes, the folder moves aside.
     two.write("p/topic.md/child.md", "# Child\n")
     said = two.run("save", "codex: a child", "p/topic.md/child.md")
-    assert said.returncode == 1 and "p/topic.md -> p/topic.md.mine" in said.stdout and "no such file" in said.stderr
+    assert said.returncode == 1 and "p/topic.md -> p/topic.md.mine" in said.stdout
+    assert "p/topic.md is a file in the repository" in said.stderr
     assert show(remote, "p/topic.md") == two.read("p/topic.md") == "# Topic, a file\n"
     assert two.read("p/topic.md.mine/child.md") == "# Child\n"
     shutil.rmtree(two.repo / "p/topic.md.mine")
@@ -485,11 +532,37 @@ def test_what_a_killed_run_left_behind_does_not_block(places):
     assert "p/a.md" in files(remote) and not (state / "new-left").exists()
     # Killed with a file in its hand: the file goes back to its place.
     text = one.read("p/notes/shared.md")
-    (one.repo / "p/notes/shared.md").rename(state / "taken")
-    (state / "taken.path").write_text("p/notes/shared.md")
+    (one.repo / "p/notes/shared.md").rename(state / "taken-7-1")
+    (state / "taken-7-1.path").write_text("p/notes/shared.md")
     one.ok("sync")
     assert one.read("p/notes/shared.md") == text and one.git("status", "--porcelain") == ""
-    assert not (state / "taken").exists() and not (state / "taken.path").exists()
+    assert not list(state.glob("taken*"))
+    # Its folder became a file meanwhile: that moves aside. And where a new file stands, it goes beside it.
+    (one.repo / "p/a.md").rename(state / "taken-7-1")
+    (state / "taken-7-1.path").write_text("p/a.md")
+    (one.repo / "p/notes/shared.md").rename(state / "taken-7-2")
+    (state / "taken-7-2.path").write_text("p/notes/shared.md")
+    shutil.rmtree(one.repo / "p")
+    one.write("p", "a file where the folder was\n")
+    out = one.ok("sync")
+    assert "p -> p.mine" in out and one.read("p.mine") == "a file where the folder was\n"
+    assert one.read("p/notes/shared.md") == text and one.read("p/a.md") == "# A\n"
+    (one.repo / "p.mine").unlink()
+    (one.repo / "p/a.md").rename(state / "taken-7-1")
+    (state / "taken-7-1.path").write_text("p/a.md")
+    one.write("p/a.md", "# A, written again\n")
+    assert "p/a.md -> p/a.md.mine" in one.ok("sync")
+    assert one.read("p/a.md") == "# A, written again\n" and one.read("p/a.md.mine") == "# A\n"
+    (one.repo / "p/a.md.mine").unlink()
+    one.write("p/a.md", "# A\n")
+    # What cannot go back is kept, under a name that the next run does not write over.
+    (one.repo / "p/a.md").rename(state / "taken-7-1")
+    out = one.ok("sync")
+    kept = [path for path in state.glob("kept-*") if not path.name.endswith(".path")]
+    assert len(kept) == 1 and kept[0].read_text() == "# A\n" and str(kept[0]) in out
+    one.write("p/notes/shared.md", text + "one more line\n")
+    one.ok("save", "claude: one more line", "p/notes/shared.md")
+    assert kept[0].read_text() == "# A\n" and not list(state.glob("taken*"))
 
 
 def test_line_ends_of_another_machine_are_no_change(places):
@@ -587,6 +660,23 @@ def test_what_was_done_by_hand_in_the_clone(places):
     one.ok("save", "claude: c", "p/c.md")
 
 
+def test_a_folder_pushed_by_hand_where_the_index_belongs_stops_the_saves(places):
+    one, two, remote = places
+    one.write("p/a.md", "# A\n")
+    one.ok("save", "claude: a", "p/a.md")
+    two.ok("sync")
+    two.git("rm", "-q", "INDEX.md")
+    two.write("INDEX.md/child.md", "# Child\n")
+    two.git("add", "INDEX.md/child.md")
+    two.git("commit", "-q", "-m", "hand: a folder where the index was")
+    two.git("push", "-q", "origin", "main")
+    before = remote_git(remote, "rev-parse", "main")
+    one.ok("sync")
+    one.write("p/b.md", "# B\n")
+    assert "the repository holds INDEX.md/child.md" in one.refused("save", "claude: b", "p/b.md")
+    assert remote_git(remote, "rev-parse", "main") == before and one.read("p/b.md") == "# B\n"
+
+
 def test_a_run_that_was_killed_is_finished_by_the_next(places):
     one, two, remote = places
     one.write("p/notes/shared.md", "# Shared\n\nnew\n")
@@ -675,6 +765,11 @@ def test_what_is_refused(places):
     assert "larger than 5 MB" in one.refused("save", "claude: large", "p/large.md")
     assert "written by agent-memory itself" in one.refused("save", "claude: index", "INDEX.md")
     assert "written by agent-memory itself" in one.refused("save", "claude: keys", "signers")
+    # Nor anything where these files belong: a later save would silently delete it.
+    one.write("INDEX.md/child.md", "# Child\n")
+    assert "INDEX.md is written by agent-memory itself" in one.refused("save", "claude: child", "INDEX.md/child.md")
+    assert "INDEX.md is written by agent-memory itself" in one.refused("save", "claude: child", "INDEX.md")
+    shutil.rmtree(one.repo / "INDEX.md")
     (one.repo / "p/link.md").symlink_to("a.md")
     assert "a link, or below one" in one.refused("save", "claude: link", "p/link.md")
     assert remote_git(remote, "rev-parse", "main") == before
@@ -741,6 +836,32 @@ def test_a_script_stays_a_script(places):
     two.ok("sync")
     assert os.access(two.repo / "p/scripts/run.sh", os.X_OK)
     assert two.git("status", "--porcelain") == ""
+    # One changes whether a file can be run, the other what it holds: both arrive, on both machines.
+    one.write("p/scripts/plain.sh", "#!/bin/sh\necho plain\n")
+    one.ok("save", "claude: not yet a script", "--about", "Says plain", "p/scripts/plain.sh")
+    two.ok("sync")
+    (two.repo / "p/scripts/plain.sh").chmod(0o755)
+    (two.repo / "p/scripts/run.sh").chmod(0o644)
+    one.write("p/scripts/plain.sh", "#!/bin/sh\necho plain, changed by one\n")
+    one.write("p/scripts/run.sh", "#!/bin/sh\necho hi, changed by one\n", mode=0o755)
+    one.ok("save", "claude: what they say", "p/scripts")
+    out = two.ok("save", "codex: which of them run", "p/scripts")
+    assert "both changes are saved: p/scripts/plain.sh, p/scripts/run.sh" in out
+    assert remote_git(remote, "ls-tree", "main", "p/scripts/plain.sh").startswith("100755 ")
+    assert remote_git(remote, "ls-tree", "main", "p/scripts/run.sh").startswith("100644 ")
+    assert show(remote, "p/scripts/plain.sh") == two.read("p/scripts/plain.sh") == "#!/bin/sh\necho plain, changed by one\n"
+    assert show(remote, "p/scripts/run.sh") == "#!/bin/sh\necho hi, changed by one\n"
+    assert os.access(two.repo / "p/scripts/plain.sh", os.X_OK) and not os.access(two.repo / "p/scripts/run.sh", os.X_OK)
+    assert two.git("status", "--porcelain") == ""
+    # The other way round: two changes the text of a file that one made a script meanwhile.
+    two.write("p/scripts/run.sh", "#!/bin/sh\necho hi, changed by two\n")
+    one.ok("sync")
+    (one.repo / "p/scripts/run.sh").chmod(0o755)
+    one.ok("save", "claude: a script again", "p/scripts/run.sh")
+    two.ok("save", "codex: what it says", "p/scripts/run.sh")
+    assert remote_git(remote, "ls-tree", "main", "p/scripts/run.sh").startswith("100755 ")
+    assert show(remote, "p/scripts/run.sh") == "#!/bin/sh\necho hi, changed by two\n"
+    assert os.access(two.repo / "p/scripts/run.sh", os.X_OK) and two.git("status", "--porcelain") == ""
 
 
 def test_the_first_sync_clones(tmp_path, places):
